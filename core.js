@@ -193,46 +193,46 @@
 
   // ---------- classification ----------
   const CATS_RU = {
-    hang:    { title: 'Оставляешь фигуры без защиты', short: 'Фигуры без защиты',
-               rule: 'Перед ходом: кто бьёт поле, куда я иду? Кого эта фигура перестаёт защищать?',
+    hang:    { title: 'Ставишь фигуру под бой', short: 'Фигуры под боем',
+               rule: 'Поле, куда я иду, под боем?',
                what: 'После твоего хода фигура стояла под боем без защиты, и соперник её забирал.' },
     tactic:  { title: 'Пропускаешь тактику соперника', short: 'Тактика соперника',
-               rule: 'Перед ходом: все шахи и взятия соперника после него. Есть удар по двум фигурам сразу? Связка?',
+               rule: 'После хода: его шахи и взятия?',
                what: 'После твоего хода у соперника был удар (вилка, связка, шах с выигрышем), и он выигрывал материал.' },
     threat:  { title: 'Не видишь угрозу соперника', short: 'Угрозы соперника',
-               rule: 'После хода соперника: что он теперь бьёт и что хочет взять следующим ходом? Потом свой план.',
+               rule: 'Что бьёт его последний ход?',
                what: 'Твоя фигура уже была под боем, ты сыграл другое, и её забрали.' },
     missed:  { title: 'Упускаешь выигрыш', short: 'Упущенный выигрыш',
-               rule: 'Перед ходом: мои шахи, взятия и угрозы. Что у соперника стоит без защиты?',
+               rule: 'Сначала мои шахи и взятия.',
                what: 'Был ход с матом или выигрышем материала, а ты сыграл другой.' },
     king:    { title: 'Пропускаешь мат своему королю', short: 'Мат своему королю',
-               rule: 'Перед ходом: все шахи соперника. Есть ли у короля форточка? Прикрыта ли последняя горизонталь?',
+               rule: 'Какие шахи у соперника? Есть у короля форточка?',
                what: 'После твоего хода у соперника был форсированный мат.' },
     convert: { title: 'Не дожимаешь выигранные партии', short: 'Выигранные партии',
-               rule: 'Впереди: меняй фигуры, а не пешки. Каждый ход: шахи и взятия соперника.',
+               rule: 'Впереди: меняй фигуры, следи за его шахами.',
                what: 'Позиция была почти выиграна, а партия закончилась ничьей или поражением.' },
     time:    { title: 'Ошибаешься в цейтноте', short: 'Цейтнот',
                rule: 'В дебюте ходи быстрее, время трать в середине партии. В цейтноте сначала проверь, что ничего не висит.',
                what: 'Когда на часах оставалось мало времени, ошибок было заметно больше.' },
   };
   const CATS_EN = {
-    hang:    { title: 'You leave pieces undefended', short: 'Undefended pieces',
-               rule: 'Before you move: what attacks the square I go to? What does this piece stop defending?',
+    hang:    { title: 'You put pieces where they get taken', short: 'Pieces taken for free',
+               rule: 'Is the square I move to attacked?',
                what: 'After your move a piece stood attacked and undefended, and the opponent took it.' },
     tactic:  { title: 'You miss opponent tactics', short: 'Opponent tactics',
-               rule: 'Before you move: every opponent check and capture after it. A double attack? A pin?',
+               rule: 'After my move: their checks and captures?',
                what: 'After your move the opponent had a tactic (a fork, a pin, a check that wins) and won material.' },
     threat:  { title: 'You miss the opponent\'s threat', short: 'Opponent threats',
-               rule: 'After every opponent move: what does it attack now, what does the opponent want to take next? Then your plan.',
+               rule: 'What does their last move attack?',
                what: 'One of your pieces was already attacked, you played something else, and it was taken.' },
     missed:  { title: 'You miss winning moves', short: 'Missed wins',
-               rule: 'Before you move: my checks, captures and threats. What of theirs is undefended?',
+               rule: 'First: my checks and captures.',
                what: 'There was a move that mated or won material, and you played another one.' },
     king:    { title: 'You miss mates against you', short: 'Mates against you',
-               rule: 'Before you move: every opponent check. Does your king have luft? Is the back rank covered?',
+               rule: 'Their checks? Does my king have air?',
                what: 'After your move the opponent had a forced mate.' },
     convert: { title: 'You don\'t finish won games', short: 'Won games',
-               rule: 'When ahead: trade pieces, not pawns. Every move: the opponent\'s checks and captures.',
+               rule: 'Ahead: trade pieces, watch their checks.',
                what: 'You had an almost winning position, but the game ended in a draw or a loss.' },
     time:    { title: 'You blunder in time trouble', short: 'Time trouble',
                rule: 'Play the opening faster and spend your time in the middlegame. In time trouble, first check that nothing hangs.',
@@ -981,39 +981,39 @@
       case 'fast': return {
         title: tr('Ошибки на быстрых ходах', 'Mistakes on quick moves'),
         why: tr(`${of} серьёзных ошибок — ходы примерно за ${sec(o.tErr)} сек, а обычно ты думаешь ${sec(o.tMed)} сек.`, `${of} serious mistakes were moves of about ${sec(o.tErr)} s; you usually take ${sec(o.tMed)} s.`) + cmp() + ex(o.ex),
-        rule: tr('Ход кажется очевидным? 3 секунды: какие шахи и взятия будут у соперника после него?', 'A move looks obvious? Take 3 seconds: what checks and captures will the opponent have after it?') };
+        rule: tr('Очевидный ход? 3 секунды: его шахи и взятия.', 'Obvious move? 3 seconds: their checks and captures.') };
       case 'slow': return {
         title: tr('Ошибки после долгого раздумья', 'Mistakes after long thinks'),
         why: tr(`${of} серьёзных ошибок — после раздумья около ${sec(o.tErr)} сек (обычно ${sec(o.tMed)} сек). Долго считаешь свой вариант, а простой ответ соперника не проверяешь.`, `${of} serious mistakes came after thinking about ${sec(o.tErr)} s (usually ${sec(o.tMed)} s). You calculate your own line and skip the simple reply.`) + cmp() + ex(o.ex),
-        rule: tr('Долго считал? Последний шаг перед ходом: шахи и взятия соперника в конечной позиции.', 'Long think? Last step before moving: the opponent\'s checks and captures in the final position.') };
+        rule: tr('Долго думал? В конце проверь его шахи и взятия.', 'Long think? At the end, check their checks and captures.') };
       case 'm_free': return {
         title: tr('Не берёшь подставленные фигуры', 'You leave free pieces on the board'),
         why: tr(`В ${of} упущенных выигрышей соперник своим ходом подставил фигуру, а ты её не взял.`, `In ${of} missed wins the opponent's last move hung a piece and you did not take it.`) + ex(o.ex),
-        rule: tr('После хода соперника: куда он пошёл? Эта фигура защищена? Что она перестала защищать?', 'After every opponent move: where did it go, is it protected, what did it stop protecting?') };
+        rule: tr('Что соперник оставил без защиты?', 'What did the opponent leave unprotected?') };
       case 'm_mate': return {
         title: tr('Не видишь свой мат', 'You miss your own mates'),
         why: tr(`В ${of} упущенных выигрышей у тебя был мат, а ты сыграл другой ход.`, `In ${of} missed wins you had mate and played something else.`) + ex(o.ex),
-        rule: tr('Король соперника рядом с твоими фигурами? Переберёшь все свои шахи до конца, прежде чем ходить.', 'Enemy king near your pieces? Go through all your checks to the end before you move.') };
+        rule: tr('Король рядом? Перебери все свои шахи.', 'King nearby? Try all your checks.') };
       case 'afterCap': return {
         title: tr('Ошибки сразу после взятия', 'Mistakes right after a capture'),
         why: vs() + ex(o.ex),
-        rule: tr('Соперник взял: 1) чем бить обратно? 2) нет ли хода сильнее? 3) что он угрожает после размена?', 'Opponent captured: 1) how do I take back? 2) is there something stronger? 3) what do they threaten after the trade?') };
+        rule: tr('Он взял. Чем бить обратно? Есть ход сильнее?', 'They captured. How do I take back? Anything stronger?') };
       case 'afterCheck': return {
         title: tr('Ошибки после шаха', 'Mistakes after a check'),
         why: vs() + ex(o.ex),
-        rule: tr('Ушёл от шаха — проверь: какая фигура осталась без защиты и какой следующий ход соперника?', 'After escaping a check: which piece is now unprotected, and what is the opponent\'s next move?') };
+        rule: tr('Ушёл от шаха? Что теперь без защиты?', 'Escaped a check? What is unprotected now?') };
       case 'grab': return {
         title: tr('Ошибки при взятии материала', 'Mistakes when grabbing material'),
         why: vs() + ex(o.ex),
-        rule: tr('Перед взятием: почему это отдают? Какие шахи и взятия у соперника после него?', 'Before you capture: why is it offered? What checks and captures does the opponent have after it?') };
+        rule: tr('Почему это отдают? Что у него после взятия?', 'Why is it offered? What do they have after I take?') };
       case 'ahead': return {
         title: tr('Расслабляешься при перевесе', 'You relax when ahead'),
         why: vs() + (o.kMiss >= 2 ? tr(` Из них ${o.kMiss} — упущенное добивание, ${o.kLost} — свой зевок.`, ` Of these, ${o.kMiss} were missed finishing blows and ${o.kLost} your own blunders.`) : '') + ex(o.ex),
-        rule: tr('Ты впереди: меняй фигуры, убери короля, каждый ход проверяй шахи и взятия соперника.', 'When ahead: trade pieces, tuck the king away, check the opponent\'s checks and captures every move.') };
+        rule: tr('Ты впереди: меняй фигуры, следи за его шахами.', 'Ahead: trade pieces, watch their checks.') };
       case 'movedDefender': { const e = o.ex && o.ex.movedDefender; return {
         title: tr('Уводишь защитника', 'You move a defender away'),
         why: tr(`В ${of} потерь материала ты ходил фигурой, которая защищала другую.`, `In ${of} material losses you moved a piece that was guarding another.`) + (e ? tr(` Пример: ${N_RU_NOM[e.piece]} ушёл с ${e.from}, и ${N_RU_NOM[e.lost]} ${e.sq} остал${FEM(e.lost) ? 'ась' : 'ся'} без защиты (${nSan(o.ex.playedSan)}, ход ${o.ex.moveNo}).`, ` Example: your ${N_EN[e.piece]} left ${e.from} and the ${N_EN[e.lost]} on ${e.sq} was left unguarded (${o.ex.playedSan}, move ${o.ex.moveNo}).`) : ''),
-        rule: tr('Перед ходом фигурой: кого она сейчас защищает? Кто останется без защиты, когда она уйдёт?', 'Before moving a piece: what is it guarding now? What is left unguarded when it leaves?') }; }
+        rule: tr('Кого защищает фигура, которой я хожу?', 'What is the piece I move guarding?') }; }
       case 'b_back': case 'b_quiet': case 'b_knight': case 'b_long': {
         const share = pct(o.k / o.K), norm = pct(POP_SHARE[o.id]);
         const u = o.ex && unseenOf(o.ex);
@@ -1023,13 +1023,13 @@
           + (o.tier === 'hint' ? tr(' Пока это гипотеза, проверю на новых партиях.', ' A hypothesis for now; new games will tell.') : '') + exs;
         return {
           b_back: { title: tr('Не видишь ходы назад', 'You miss backward moves'), why,
-            rule: tr('Ищешь ходы соперника — смотри и назад: слон, ферзь и конь бьют, отступая.', 'Scan the opponent\'s moves backwards too: bishops, queens and knights strike while retreating.') },
+            rule: tr('Слон, ферзь и конь бьют и отступая.', 'Bishops, queens and knights strike while retreating too.') },
           b_quiet: { title: tr('Не видишь тихие ходы', 'You miss quiet moves'), why,
-            rule: tr('После шахов и взятий спроси: какой спокойный ход соперника создаёт угрозу?', 'After checks and captures, ask: which calm opponent move creates a threat?') },
+            rule: tr('Какой его тихий ход создаёт угрозу?', 'Which quiet move of theirs makes a threat?') },
           b_knight: { title: tr('Не видишь ходы коня', 'You miss knight moves'), why,
-            rule: tr('Перед ходом найди все поля коня соперника: кого он бьёт оттуда?', 'Before moving, find every square of the enemy knight: what does it hit from there?') },
+            rule: tr('Куда прыгнет его конь и кого побьёт?', 'Where can their knight jump, and what does it hit?') },
           b_long: { title: tr('Не видишь дальние ходы', 'You miss long-range moves'), why,
-            rule: tr('Проведи каждую линию и диагональ ладей, слонов и ферзя соперника до края доски.', 'Run along every line and diagonal of the enemy rooks, bishops and queen to the edge.') },
+            rule: tr('Проверь его линии и диагонали до края доски.', 'Follow their lines and diagonals to the edge.') },
         }[o.id]; }
       case 'p_fork': return {
         title: o.piece && FORK_BY[o.piece] ? tr(`Пропускаешь вилки ${FORK_BY[o.piece][0]}`, `You walk into ${FORK_BY[o.piece][1]} forks`) : tr('Пропускаешь вилки', 'You walk into forks'),
@@ -1039,11 +1039,11 @@
       case 'p_mate': return {
         title: tr('Пропускаешь мат своему королю', 'You miss mates against you'),
         why: tr(`${of} самых дорогих ошибок: после твоего хода у соперника был форсированный мат.`, `${of} of your costliest mistakes: after your move the opponent had a forced mate.`),
-        rule: tr('Перед ходом: все шахи соперника. Есть ли у короля форточка? Прикрыта ли последняя горизонталь?', 'Before moving: every opponent check. Does your king have luft? Is the back rank covered?') };
+        rule: tr('Какие шахи у соперника? Есть у короля форточка?', 'Their checks? Does my king have air?') };
       case 'p_check': return {
         title: tr('Пропускаешь шах с выигрышем', 'You miss checks that win material'),
         why: tr(`${of} потерь материала начинались с шаха: шах выигрывает темп, следующим ходом соперник забирает фигуру.`, `${of} material losses began with a check: it gains a tempo, then a piece falls.`),
-        rule: tr('После хода: все шахи соперника. Какой из них одновременно бьёт твою фигуру?', 'After your move: every opponent check. Which one also hits a piece of yours?') };
+        rule: tr('Есть у соперника шах, который бьёт ещё и фигуру?', 'Does the opponent have a check that also hits a piece?') };
     }
     return { title: o.id, why: '', rule: '' };
   }

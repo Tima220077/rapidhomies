@@ -715,15 +715,15 @@ const TOP_HABITS = new Set(['movedDefender', 'p_fork', 'p_check', 'p_mate', 'm_f
 const lossyE = e => e.lostMat >= 2 || e.theirMate > 0;
 const PATS = () => [
   { key: 'king', pred: e => e.cat === 'king', t: L('Пропускаешь мат своему королю', 'You miss mates against you'), rule: C.CATS.king.rule },
-  { key: 'fork', pred: e => e.lostMat >= 2 && e.punish === 'fork', t: L('Подставляешь фигуры под вилку', 'You walk into forks'), rule: L('После хода: может ли одна фигура соперника напасть сразу на две твои (или на короля и фигуру)?', 'After your move: can one enemy piece hit two of yours at once (or king and piece)?') },
-  { key: 'md', pred: e => e.lostMat >= 2 && !!e.movedDefender, t: L('Уводишь фигуру, которая защищала другую', 'You move away a piece that was defending another'), rule: L('Перед ходом фигурой: кого она сейчас защищает? Кто останется без защиты, когда она уйдёт?', 'Before moving a piece: what is it guarding now? What is left unguarded when it leaves?') },
-  { key: 'chk', pred: e => e.lostMat >= 2 && e.punish === 'check', t: L('Пропускаешь шах, после которого теряешь фигуру', 'You miss a check that wins a piece'), rule: L('После хода: все шахи соперника. Какой из них одновременно бьёт твою фигуру?', 'After your move: every opponent check. Which one also hits a piece of yours?') },
-  { key: 'hang', pred: e => e.cat === 'hang', t: L('Ставишь фигуру туда, где её просто бьют', 'You put pieces where they simply get taken'), rule: C.CATS.hang.rule },
+  { key: 'fork', pred: e => e.lostMat >= 2 && e.punish === 'fork', t: L('Подставляешь фигуры под вилку', 'You walk into forks'), rule: L('Может одна его фигура бить две мои?', 'Can one of their pieces hit two of mine?') },
+  { key: 'md', pred: e => e.lostMat >= 2 && !!e.movedDefender, t: L('Уводишь фигуру, которая защищала другую', 'You move away a piece that was defending another'), rule: L('Кого защищает фигура, которой я хожу?', 'What is the piece I move guarding?') },
+  { key: 'chk', pred: e => e.lostMat >= 2 && e.punish === 'check', t: L('Пропускаешь шах, после которого теряешь фигуру', 'You miss a check that wins a piece'), rule: L('Есть у соперника шах, который бьёт ещё и фигуру?', 'Does the opponent have a check that also hits a piece?') },
+  { key: 'hang', pred: e => e.cat === 'hang', t: L('Ставишь фигуру под бой', 'You put pieces where they get taken'), rule: C.CATS.hang.rule },
   { key: 'threat', pred: e => e.cat === 'threat', t: L('Не замечаешь, что твою фигуру уже атакуют', "You don't notice your piece is already attacked"), rule: C.CATS.threat.rule },
-  { key: 'mymate', pred: e => e.cat === 'missed' && e.myMate > 0, t: L('Не видишь свой мат', 'You miss your own mates'), rule: L('Король соперника рядом с твоими фигурами? Перебери все свои шахи до конца, прежде чем ходить.', 'Enemy king near your pieces? Go through all your checks to the end before you move.') },
-  { key: 'free', pred: e => e.cat === 'missed' && freeTake(e), t: L('Не забираешь подставленные фигуры', 'You leave free pieces on the board'), rule: L('После хода соперника: куда он пошёл? Эта фигура защищена? Что она перестала защищать?', 'After every opponent move: where did it go, is it protected, what did it stop protecting?') },
+  { key: 'mymate', pred: e => e.cat === 'missed' && e.myMate > 0, t: L('Не видишь свой мат', 'You miss your own mates'), rule: L('Король рядом? Перебери все свои шахи.', 'King nearby? Try all your checks.') },
+  { key: 'free', pred: e => e.cat === 'missed' && freeTake(e), t: L('Не забираешь подставленные фигуры', 'You leave free pieces on the board'), rule: L('Что соперник оставил без защиты?', 'What did the opponent leave unprotected?') },
   { key: 'win', pred: e => e.cat === 'missed', t: L('Упускаешь ход, который выигрывает материал', 'You miss moves that win material'), rule: C.CATS.missed.rule },
-  { key: 'quiet', pred: e => e.cat === 'tactic' && (e.punish === 'attack' || e.punish === 'quiet'), t: L('Не видишь тихий ход соперника с угрозой', "You miss the opponent's quiet move with a threat"), rule: L('После шахов и взятий спроси: какой спокойный ход соперника создаёт угрозу, от которой не защититься?', 'After checks and captures, ask: which calm opponent move creates a threat you cannot meet?') },
+  { key: 'quiet', pred: e => e.cat === 'tactic' && (e.punish === 'attack' || e.punish === 'quiet'), t: L('Не видишь тихий ход соперника с угрозой', "You miss the opponent's quiet move with a threat"), rule: L('Какой его тихий ход создаёт угрозу?', 'Which quiet move of theirs makes a threat?') },
   { key: 'tactic', pred: e => e.cat === 'tactic', t: L('Не проверяешь ответ соперника на свой ход', "You don't check the opponent's reply to your move"), rule: C.CATS.tactic.rule },
 ];
 let T3C = null;
@@ -840,7 +840,7 @@ function card() {
   const steps = m.tier === 'multi' ? (m.steps || 2) : 1;
   runPuzzle({
     key: e.id, fen: e.fen, flip: e.color === 'b', prev: e.prev, fallbackBest: e.best, steps, total: day.ids.length, idx: day.idx,
-    pills: `<span class="pill">${esc(m.w || cat.title)}</span>${review ? `<span class="pill soft">${L('Повторение', 'Review')}</span>` : ''}`,
+    pills: `<span class="pill pat">${esc(m.w || cat.title)}</span>${review ? `<span class="pill soft">${L('Повторение', 'Review')}</span>` : ''}`,
     sub: review ? L('Эту позицию ты уже видел. Вспомни правильный ход.', 'You have seen this one. Recall the right move.') : '',
     ruleTop: myRule,
     compact: true,
@@ -900,23 +900,15 @@ function seeStep(e, day, m) {
     const tag = x.mv.captured ? ` — <b class="${mine ? 'pos' : 'neg'}">${mine ? L('забираешь', 'you take') : L('забирает', 'takes')} ${ACC_()[x.mv.captured]}</b>` : '';
     return `<li class="${mine ? 'me' : 'opp'}"><b>${mine ? L('ты', 'you') : L('соперник', 'opponent')}:</b> ${esc(SN(x.mv.san))}${tag}</li>`;
   };
-  // shown one thing at a time: first the mistake and the rule alone (time to read), then the board, then the rest
-  const introText = (m.w || '') + ' ' + (rule || '');
-  const readMs = Math.max(2500, Math.min(6000, 1500 + introText.length * 40));
-  const hold = ms => new Promise(r => {
-    const sec = $('#see'); let done = false;
-    const go = () => { if (done) return; done = true; clearTimeout(tm); sec.removeEventListener('click', go); r(); };
-    const tm = setTimeout(go, ms); sec.addEventListener('click', go);
-  });
+  // no waiting: the rule pops in first (animation shows what to read), the board slides in right after
+  const sameAsLast = !!m.w && LAST_W === m.w; LAST_W = m.w || null;
   async function play(first) {
     const sec = $('#see');
     const hl0 = e.prev ? { [e.prev.slice(0, 2)]: 'last', [e.prev.slice(2, 4)]: 'last' } : {};
     draw(e.fen, { hl: hl0 }); setBar(evB, flip);
-    $('#txt').innerHTML = ''; $('#nx').disabled = true; $('#again').disabled = true;
+    $('#txt').innerHTML = ''; $('#again').disabled = true;
     sec.classList.remove('st2');
-    if (first) { await hold(readMs); if (!alive()) return; sec.classList.remove('st0'); sec.classList.add('st1'); await sleep(1100); }
-    else await sleep(700);
-    if (!alive()) return;
+    await sleep(first ? 900 : 500); if (!alive()) return;
     if (!lossy) {
       draw(e.fen, { arrows: [{ uci: e.played, c: 'bad' }], hl: { [e.played.slice(0, 2)]: 'from', [e.played.slice(2, 4)]: 'bad' } });
       $('#txt').innerHTML = `${resultCard()}${why ? `<p class="whyline">${esc(why)}</p>` : ''}`;
@@ -948,9 +940,9 @@ function seeStep(e, day, m) {
   }
   shell(`<header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
     <div class="dots">${Array.from({ length: day.ids.length }, (_, i) => `<span class="${i < day.idx ? 'on' : i === day.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
-  <section class="band lesson st0" id="see">
-    <div class="intro">${m.w ? `<p class="introk">${L('Твоя ошибка', 'Your mistake')}</p><h2 class="introt">${esc(m.w)}</h2>` : ''}
-    ${rule ? ruleHero(rule) : ''}<div class="holdbar" style="--d:${readMs}ms"><i></i></div></div>
+  <section class="band lesson" id="see">
+    <div class="intro${sameAsLast ? ' rep' : ''}">${m.w ? `<p class="introk">${L('Твоя ошибка', 'Your mistake')}</p><h2 class="introt">${esc(m.w)}</h2>` : ''}
+    ${rule ? ruleHero(rule) : ''}</div>
     <div class="play"><div class="pcol"><div class="bwrap">${EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
       <div class="side">
         <p class="meta">${L(`Ты — <b>${sideRu}</b> · ход ${e.moveNo}`, `You are <b>${sideEn}</b> · move ${e.moveNo}`)}${wpBefore != null ? ` · ${esc(chanceWord(wpBefore))}` : ''}<br><span class="muted small">vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}</span></p>
@@ -993,6 +985,7 @@ function oppEyes(e, day) {
 
 // ---------------- the puzzle player (own positions and new puzzles) ----------------
 let cardToken = null;
+let LAST_W = null; // the pattern of the previous lesson screen: a repeat is shown smaller
 // Slide a piece from one square to another on the board inside `root`, then resolve.
 const reduceMotion = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 function slideMove(uci, root, ms) {
