@@ -1,0 +1,78 @@
+/* Explorer (free analysis board). Everything scoped under .xp, except the drag ghost (lives in <body>). */
+.xp{--xp-up:light-dark(#11643f,#6fdca8);--xp-dn:light-dark(#b42318,#ff9a90);--xp-chip:light-dark(#eef0ec,#26332c);
+ display:grid;gap:10px;width:100%;max-width:560px;margin:0 auto;font-size:16px;line-height:1.4;color:var(--ink,#1d2b24);outline:none}
+.xp button{font:inherit;color:inherit}
+.xp-top{display:grid;grid-template-columns:22px minmax(0,1fr);gap:6px;align-items:stretch}
+.xp-bwrap{position:relative}
+
+/* board (same look as the site's, redeclared so the explorer stands alone) */
+.xp .board{position:relative;display:grid;grid-template-columns:repeat(8,1fr);aspect-ratio:1;width:100%;border-radius:14px;overflow:hidden;
+ box-shadow:0 5px 0 light-dark(#cfc6ad,#0b100d);touch-action:none;-webkit-user-select:none;user-select:none}
+.xp .sq{position:relative;border:0;padding:0;margin:0;background:var(--ls,#f1ead6);aspect-ratio:1;cursor:pointer;display:block;touch-action:none}
+.xp .sq.d{background:var(--ds,#86a97b)}
+.xp .pc{position:absolute;inset:4%;background-size:contain;background-repeat:no-repeat;background-position:center;pointer-events:none;transition:none}
+.xp .sq.last{box-shadow:inset 0 0 0 100vmax rgba(255,190,61,.42)}
+.xp .sq.sel{background:#f5d76e;box-shadow:none}
+.xp .sq.chk{background:radial-gradient(circle,rgba(229,40,40,.95) 0%,rgba(229,40,40,.55) 45%,transparent 75%),var(--ls,#f1ead6)}
+.xp .sq.d.chk{background:radial-gradient(circle,rgba(229,40,40,.95) 0%,rgba(229,40,40,.55) 45%,transparent 75%),var(--ds,#86a97b)}
+.xp .sq.dot::after{content:"";position:absolute;inset:36%;border-radius:50%;background:rgba(20,50,30,.32);pointer-events:none}
+.xp .sq.cap::after{content:"";position:absolute;inset:3%;border-radius:50%;border:5px solid rgba(20,50,30,.32);pointer-events:none}
+.xp .sq.hov{box-shadow:inset 0 0 0 4px rgba(255,255,255,.85)}
+.xp .cf,.xp .cr{position:absolute;font-style:normal;font-size:11px;font-weight:800;opacity:.65;color:#26382c;pointer-events:none}
+.xp .cf{right:4px;bottom:1px}.xp .cr{left:4px;top:1px}
+.xp svg.xp-arrow{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4}
+.xp-ghost{position:fixed!important;left:0;top:0;inset:auto;margin:0;pointer-events:none;z-index:9999;background-size:contain;background-repeat:no-repeat;will-change:transform}
+
+/* eval bar: bottom colour = side at the bottom of the board, number from the learner's side */
+.xp-bar{position:relative;border-radius:8px;overflow:hidden;background:#3a3a3a}
+.xp-bar i{position:absolute;left:0;right:0;bottom:0;background:#f2f2f2;transition:height .45s ease}
+.xp-bar.flip{background:#f2f2f2}.xp-bar.flip i{background:#3a3a3a}
+.xp-bar b{position:absolute;left:0;right:0;font-size:10px;font-weight:900;text-align:center;letter-spacing:-.4px;line-height:1.2;writing-mode:horizontal-tb}
+.xp-bar b.lo{bottom:3px;color:#222}.xp-bar b.hi{top:3px;color:#eee}
+.xp-bar.flip b.lo{color:#eee}.xp-bar.flip b.hi{color:#222}
+
+/* promotion picker */
+.xp-promo{position:absolute;inset:0;z-index:8;display:grid;place-items:center;background:rgba(0,0,0,.35);border-radius:14px}
+.xp-promo div{display:flex;gap:6px;background:var(--card,#fff);padding:8px;border-radius:16px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.xp-promo button{position:relative;width:min(18vw,72px);aspect-ratio:1;border:0;border-radius:12px;background:var(--xp-chip);cursor:pointer}
+.xp-promo .pc{position:absolute;inset:8%;background-size:contain;background-repeat:no-repeat;background-position:center}
+
+/* verdict line */
+.xp-status{min-height:24px;font-weight:800;font-size:15px;padding:0 2px;color:var(--muted,#5d6b64)}
+.xp-status.up{color:var(--xp-up)}.xp-status.dn{color:var(--xp-dn)}
+
+/* controls */
+.xp-ctl{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.xp-ctl button{min-width:44px;min-height:44px;border:0;border-radius:12px;background:var(--xp-chip);color:var(--ink,#1d2b24);font-size:17px;font-weight:800;cursor:pointer;padding:0 10px}
+.xp-ctl button:disabled{opacity:.4;cursor:default}
+.xp-ctl button[aria-pressed=false]{opacity:.55}
+.xp-ctl .xp-best{flex:1 1 auto;background:var(--g,#2f8f6b);color:#fff;font-size:15px}
+.xp-ctl .xp-x{margin-left:auto;font-size:22px}
+.xp-ctl button:active{transform:scale(.96)}
+
+/* engine panel */
+.xp-eng{background:var(--card,#fff);border:1px solid var(--line,#e6e2d6);border-radius:16px;padding:8px 10px;min-height:52px}
+.xp-dep{font-size:13px;font-weight:700;color:var(--muted,#5d6b64);margin-bottom:4px;display:flex;align-items:center;gap:6px}
+.xp-spin{display:inline-block;width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:xpspin .8s linear infinite}
+@keyframes xpspin{to{transform:rotate(360deg)}}
+.xp-line{display:flex;gap:8px;align-items:flex-start;padding:4px 0;border-top:1px solid var(--line,#e6e2d6)}
+.xp-line:first-child{border-top:0}
+.xp-chip{flex:none;min-width:58px;border:0;border-radius:8px;padding:3px 6px;background:var(--xp-chip);font-weight:900;font-size:15px;font-variant-numeric:tabular-nums;cursor:pointer;text-align:center}
+.xp-chip.up{color:var(--xp-up)}.xp-chip.dn{color:var(--xp-dn)}.xp-chip.eq{color:var(--ink,#1d2b24)}
+.xp-pv{display:flex;flex-wrap:wrap;gap:0 2px;font-size:15px;max-height:2.9em;overflow:hidden}
+.xp-pv button,.xp-moves button{border:0;background:none;padding:2px 4px;border-radius:6px;cursor:pointer;font-weight:700;white-space:nowrap}
+.xp-pv button:hover,.xp-moves button:hover{background:var(--xp-chip)}
+.xp small{font-size:.82em;font-weight:600;color:var(--muted,#5d6b64);margin-right:2px}
+
+/* move list */
+.xp-moves{display:flex;flex-wrap:wrap;align-content:flex-start;gap:2px 0;font-size:15px;max-height:150px;overflow:auto;padding:6px 4px;
+ background:var(--card,#fff);border:1px solid var(--line,#e6e2d6);border-radius:16px}
+.xp-moves:empty{display:none}
+.xp-moves button.on{background:var(--g,#2f8f6b);color:#fff}
+.xp-moves button.on small{color:inherit}
+.xp-var{display:inline-flex;flex-wrap:wrap;color:var(--muted,#5d6b64);font-size:14px;padding:0 2px}
+.xp-var button{font-weight:600}
+
+@media (max-width:420px){.xp-ctl button{min-width:38px;padding:0 6px}.xp-ctl .xp-best{font-size:14px}.xp-top{grid-template-columns:18px minmax(0,1fr)}}
+@media (prefers-reduced-motion:reduce){.xp-bar i{transition:none}.xp-spin{animation:none}}
+.xp-eng[hidden]{display:none}
