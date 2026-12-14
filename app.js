@@ -144,20 +144,24 @@ async function getJSON(url, tries) {
 // 3 months at a time, keep only rapid, stop as soon as there are enough (or after a year with almost no rapid).
 async function fetchRecent(user, want, onStep) {
   const archives = (await getJSON('https://api.chess.com/pub/player/' + encodeURIComponent(user.toLowerCase()) + '/games/archives')).archives || [];
-  const rapid = []; let any = 0;
+  const rapid = [], other = [];
   const months = archives.slice(-36).reverse();
   for (let k = 0; k < months.length; k += 3) {
     const batch = await Promise.all(months.slice(k, k + 3).map(u => getJSON(u).catch(() => ({ games: [] }))));
     for (const { games } of batch) for (const g of (games || []).slice().reverse()) {
       if (g.rules !== 'chess' || !g.pgn) continue;
-      any++; if (g.time_class === 'rapid') rapid.push(g);
+      (g.time_class === 'rapid' ? rapid : other).push(g);
     }
     onStep && onStep(rapid.length);
     if (rapid.length >= want) break;
-    if (k + 3 >= 12 && rapid.length < 5) break; // a year with almost no rapid: this player does not play it
+    if (k + 3 >= 12 && rapid.length < 5 && other.length >= want) break; // a year with almost no rapid: this player does not play it
   }
-  if (rapid.length < 5 && any) { const err = new Error('norapid'); err.n = rapid.length; throw err; }
-  return rapid.slice(0, want);
+  // fewer than 100 rapid games: take all of them. Almost no rapid: take all the games there are
+  // (slower time controls first, bullet last), so nobody is turned away.
+  if (rapid.length >= 5) return { list: rapid.slice(0, want), all: false };
+  const rank = g => (g.time_class === 'bullet' ? 1 : 0);
+  const rest = other.map((g, i) => [g, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
+  return { list: rapid.concat(rest).slice(0, want), all: true };
 }
 
 // Older games that are not analysed yet (for "analyse more games").
@@ -168,7 +172,7 @@ async function fetchOlder(user, want, have, onStep) {
     const { games } = await getJSON(archives[k]);
     for (const g of (games || []).slice().reverse()) {
       if (g.rules !== 'chess' || !g.pgn || have.has(g.url)) continue;
-      if (g.time_class !== 'rapid') continue;
+      if (g.time_class !== 'rapid' && !(S && S.allTc)) continue;
       out.push(g);
     }
     onStep && onStep(out.length);
@@ -190,9 +194,9 @@ async function analyseList(list, onProg) {
   const total = parsed.reduce((a, x) => a + x.p.fens.length, 0);
   let done = 0, next = 0, finished = 0; const t0 = performance.now();
   // games are independent: several engines (one per CPU core, max 4) analyse different games at once.
-  // Same engine, same node budget per position, so the result is the same as one by one, only faster.
+  // Same engine, same node budget per position, so the result is the same as one by one, only faster (up to 6 on strong computers).
   const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4;
-  const W = Math.max(1, Math.min(4, cores - 1, mem < 4 ? 2 : 4, parsed.length));
+  const W = Math.max(1, Math.min(6, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : 6, parsed.length));
   async function worker(id) {
     let eng = id === 0 ? getEngine() : new Engine();
     try { await eng.ready; } catch (e) { if (id > 0) return; eng = getEngine(); await eng.ready; }
@@ -209,7 +213,7 @@ async function analyseList(list, onProg) {
       try { ev = await run(); }
       catch (err) { save(); done -= mine; mine = 0; eng = id === 0 ? getEngine() : new Engine(); await eng.ready; ev = await run(); }
       // deeper re-check of the moves flagged as mistakes (keeps the fast evals if the engine fails here)
-      try { ev = await C.verifyGame(p, ev, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, { nodes: 200000 }); } catch (err) {}
+      try { ev = await C.verifyGame(p, ev, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, { nodes: 120000 }); } catch (err) {}
       const slim = ev.map(s => ({ c: s.c, m: s.m, b: s.b, p: (s.p || []).slice(0, 8) }));
       S.games[p.id] = { url: p.url, tc: p.timeClass, end: p.date, pgn: raw.pgn, ev: slim, sum: C.classifyGame(p, slim) };
       finished++;
@@ -225,7 +229,7 @@ async function analyseList(list, onProg) {
 // ---------------- derived views ----------------
 // Rapid only: the app is for players who think over their moves (product decision, 2026-12-11).
 // PGN imports without a time control are kept.
-const isSlow = tc => !tc || tc === 'rapid';
+const isSlow = tc => !tc || tc === 'rapid' || !!(S && S.allTc);
 function tcCounts() { const g = Object.values(S.games); return { slow: g.filter(x => isSlow(x.tc)).length, fast: g.filter(x => !isSlow(x.tc)).length }; }
 function summaries() { return Object.values(S.games).filter(g => isSlow(g.tc)).map(g => g.sum).filter(Boolean).sort((a, b) => a.date - b.date); }
 function allEvents() {
@@ -385,7 +389,8 @@ async function begin(user, opts) {
   S = load(user);
   loadingScreen();
   try {
-    const list = await fetchRecent(user, WANT, n => setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`)));
+    const got = await fetchRecent(user, WANT, n => setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`)));
+    const list = got.list; S.allTc = got.all;
     if (!list.length) throw new Error('nogames');
     if (list[0] && list[0].pgn) {
       const p = C.parseGame(list[0], user); // fix the exact spelling of the username
@@ -461,7 +466,9 @@ function unseenCount() { const seen = S.cards || {}; return lessonEvents(true).f
 // ---------------- home (Chess DNA + lesson + progress) ----------------
 function tcLine() {
   const n = tcCounts().slow;
-  return `<p class="band tcline">${L(`Разбираю только рапид: ${n} ${C.plural(n, 'партия', 'партии', 'партий')}.`, `Rapid games only: ${n}.`)}${n < 25 ? ' ' + L('Это мало для надёжных выводов: нажми «+ старые партии» или сыграй ещё в рапид.', 'That is few for solid conclusions: load older games or play more rapid.') : ''}</p>`;
+  const g = C.plural(n, 'партия', 'партии', 'партий');
+  if (S.allTc) return `<p class="band tcline">${L(`Партий в рапид почти нет, поэтому разбираю все партии: ${n} ${g}.`, `Almost no rapid games, so I analyse all games: ${n}.`)}</p>`;
+  return `<p class="band tcline">${L(`Разбираю партии в рапид: ${n} ${g}.`, `Rapid games analysed: ${n}.`)}${n < 25 ? ' ' + L('Чем больше партий, тем точнее выводы: нажми «Ещё» → «+ старые партии».', 'More games give sharper conclusions: open More → older games.') : ''}</p>`;
 }
 function home(note) {
   if (!note && STFULL) note = L('Память браузера заполнена: часть старых партий не сохранилась. Освободи место или удали другого игрока.', 'Browser storage is full: some older games were not saved. Free up space or remove another player.');
@@ -479,7 +486,7 @@ function home(note) {
   const phaseRate = p => ph[p][1] ? Math.round(ph[p][0] / ph[p][1]) : null;
   const phaseLine = ['op', 'mid', 'end'].filter(p => ph[p][0] >= 30).map(p => {
     const r = phaseRate(p); const nm = { op: L('в дебюте', 'in the opening'), mid: L('в середине партии', 'in the middlegame'), end: L('в эндшпиле', 'in the endgame') }[p];
-    return r ? L(`${nm} — 1 на ${r} ${C.plural(r, 'ход', 'хода', 'ходов')}`, `${nm} 1 per ${r} moves`) : L(`${nm} — нет`, `${nm} none`);
+    return r && r <= 150 ? L(`${nm} — 1 на ${r} ${C.plural(r, 'ход', 'хода', 'ходов')}`, `${nm} 1 per ${r} moves`) : L(`${nm} — почти нет`, `${nm} almost none`);
   });
   const cw = dna.byColor.w, cb = dna.byColor.b;
   const pc = x => Math.round((x[1] / x[0]) * 100);
@@ -488,7 +495,7 @@ function home(note) {
   const pool = lessonEvents(true).length;
 
   const inSet = new Set([...((S.day && S.day.ids) || []), ...((S.extra && S.extra.ids) || [])]);
-  const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => b.drop - a.drop)[0];
+  const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => byStrong(a, b) || b.drop - a.drop)[0];
   const ex = top && top.cat !== 'convert' && top.cat !== 'time' ? exampleOf(top.cat) : null;
 
   const weakCard = (it, i) => {
@@ -499,7 +506,6 @@ function home(note) {
   const few = dna.items.filter(i => !i.enough && i.cat !== 'time' && i.k > 0).map(i => C.CATS[i.cat].short.toLowerCase());
 
   shell(`
-  ${navHTML('coach')}
   <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div>
     <div class="acts"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div></header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
@@ -517,24 +523,21 @@ function home(note) {
         ${ex ? exampleBlock(ex) : ''}${whyHTML(why)}</details>` : ''}
     </div>
   </section>
-  <section class="band"><div class="card daily">
-    <div class="dhead"><h2 class="h">${L('Новые задачи дня', 'New puzzles of the day')}</h2>${streakNow() ? `<span class="streak">${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</span>` : ''}</div>
-    <p class="muted small">${L('Темы = ходы, которые ты упускал в своих партиях', 'Themes = moves you missed in your own games')}:</p>
-    <p><b>${esc(dailyThemes().map(x => (THEME_NAME()[x.theme] || x.theme) + (x.n ? ` (${x.n})` : '')).join(' · '))}</b></p>
-    <div class="pzbar"><label for="pzr" class="muted small">${L('Рейтинг задач', 'Puzzle rating')}</label><select id="pzr">${['auto', 1200, 1400, 1600, 1800, 2000, 2200, 2400].map(v => `<option value="${v}" ${String(S.pzRating || 'auto') === String(v) ? 'selected' : ''}>${v === 'auto' ? L(`авто (~${pzTarget()})`, `auto (~${pzTarget()})`) : v}</option>`).join('')}</select></div>
-    <div class="row"><button class="btn" id="daily">${S.daily && S.daily.date === today() && S.daily.finished ? L('Ещё 5 задач', '5 more puzzles') : L('Решить 5 задач', 'Solve 5 puzzles')}</button></div>
-  </div></section>
-  <section class="band"><div class="card more">
-    <h2 class="h">${L('Ещё задачи', 'More puzzles')}</h2>
-    ${pool ? `<p class="muted small">${L(`Новых позиций из твоих партий: ${unseen} из ${pool}`, `New positions from your games: ${unseen} of ${pool}`)}</p>` : ''}
-    <div class="row">
-      ${pool ? `<button class="btn" id="more">${unseen ? L('Из моих партий', 'From my games') : L('Повторить трудные', 'Repeat the hard ones')}</button>` : ''}
-      <button class="btn ${unseen ? 'ghost' : ''}" id="older" ${nGames >= MAX_KEEP ? 'disabled' : ''}>${L(`+${MORE} старых партий`, `+${MORE} older games`)}</button>
+  ${pool ? `<section class="band"><div class="card train">
+    <h2 class="h">${L('Тренируй свои ошибки', 'Train your mistakes')}</h2>
+    <p class="muted small">${T3.length ? L(`Задачи из твоих партий на ${T3.length === 1 ? 'твою главную ошибку' : `твои ${T3.length} ошибки`}. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games on your ${T3.length === 1 ? 'main mistake' : T3.length + ' mistakes'}. New positions: ${unseen} of ${pool}.`) : L(`Задачи из твоих партий. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games. New positions: ${unseen} of ${pool}.`)}</p>
+    <button class="btn big" id="more">${unseen ? L('▶ Тренировать мои ошибки', '▶ Train my mistakes') : L('▶ Повторить трудные позиции', '▶ Repeat the hard positions')}</button>
+  </div></section>` : ''}
+  <section class="band"><details class="card moreall"><summary>${L('Ещё', 'More')}</summary>
+    <div class="daily">
+      <div class="dhead"><h3 class="h">${L('Задачи из базы на твои темы', 'Puzzles from the database on your themes')}</h3>${streakNow() ? `<span class="streak">${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</span>` : ''}</div>
+      <p class="muted small">${esc(dailyThemes().map(x => (THEME_NAME()[x.theme] || x.theme) + (x.n ? ` (${x.n})` : '')).join(' · '))}</p>
+      <div class="pzbar"><label for="pzr" class="muted small">${L('Рейтинг задач', 'Puzzle rating')}</label><select id="pzr">${['auto', 1200, 1400, 1600, 1800, 2000, 2200, 2400].map(v => `<option value="${v}" ${String(S.pzRating || 'auto') === String(v) ? 'selected' : ''}>${v === 'auto' ? L(`авто (~${pzTarget()})`, `auto (~${pzTarget()})`) : v}</option>`).join('')}</select></div>
+      <div class="row"><button class="btn ghost" id="daily">${S.daily && S.daily.date === today() && S.daily.finished ? L('Ещё 5 задач', '5 more puzzles') : L('Решить 5 задач', 'Solve 5 puzzles')}</button></div>
     </div>
+    <div class="row"><button class="btn ghost" id="older" ${nGames >= MAX_KEEP ? 'disabled' : ''}>${L(`+${MORE} старых партий`, `+${MORE} older games`)}</button><button class="btn ghost" id="opn">${L('Дебюты', 'Openings')}</button></div>
     <p class="muted small">${nGames >= MAX_KEEP ? L(`Достигнут предел: ${MAX_KEEP} партий на этом устройстве.`, `Limit reached: ${MAX_KEEP} games on this device.`) + ' ' : ''}<label class="link" for="pgn2">${L('Добавить PGN', 'Add a PGN file')}</label> <input type="file" id="pgn2" accept=".pgn,text/plain" hidden></p>
-  </div></section>
-  ${false && dna.ranked.length > 1 ? `<section class="band"><h2 class="h">${dna.ranked.length - 1 === 1 ? L('Ещё одна слабость', 'One more weakness') : L('Ещё слабости', 'More weaknesses')}</h2>${dna.ranked.slice(1, 3).map(weakCard).join('')}</section>` : ''}
-  <section class="band"><h2 class="h">${L('Твоя шахматная ДНК', 'Your chess DNA')}</h2>
+    <h3 class="h">${L('Твоя шахматная ДНК', 'Your chess DNA')}</h3>
     <div class="facts">
       <div class="fact"><b>${dna.record.w} · ${dna.record.d} · ${dna.record.l}</b><span>${L('победы · ничьи · поражения', 'wins · draws · losses')}</span></div>
       ${cw[0] >= 5 && cb[0] >= 5 ? `<div class="fact"><b>${pc(cw)}% / ${pc(cb)}%</b><span>${L('очков белыми / чёрными', 'score with white / black')}</span></div>` : ''}
@@ -542,8 +545,8 @@ function home(note) {
     </div>
     ${phaseLine.length ? `<p>${L('Серьёзные ошибки', 'Serious mistakes')}: ${phaseLine.join(' · ')}</p>` : ''}
     ${few.length ? `<p class="muted small">${L('Единичные случаи', 'One-offs')}: ${esc(few.join(', '))}.</p>` : ''}
-  </section>
-  <section class="band"><h2 class="h">${L('Прогресс', 'Progress')}</h2>${progressHTML(pv, dna)}</section>
+    <h3 class="h">${L('Прогресс', 'Progress')}</h3>${progressHTML(pv, dna)}
+  </details></section>
   <footer class="band foot"><details><summary>${L('Источники и данные', 'Credits and data')}</summary><p>${L('Оценки позиций', 'Position evaluations')}: <a href="https://stockfishchess.org" target="_blank" rel="noopener">Stockfish 18</a> (GPLv3), ${L('прямо в твоём браузере. Исходный код движка', 'right in your browser. Engine source code')}: <a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noopener">stockfish.js</a>. ${L('Фигуры', 'Pieces')}: Colin M.L. Burnett, CC BY-SA 3.0. ${L('Партии: публичный API Chess.com. Новые задачи: открытая база lichess.org (CC0). Дебюты: lichess-org/chess-openings (CC0). Данные хранятся только на этом устройстве.', 'Games: the public Chess.com API. New puzzles: the open lichess.org database (CC0). Openings: lichess-org/chess-openings (CC0). Your data stays on this device only.')} <button class="link" id="wipe">${L('Удалить мои данные', 'Delete my data')}</button></p></details></footer>`, () => home(note));
 
   if ($('#go')) $('#go').onclick = () => lesson();
@@ -556,6 +559,7 @@ function home(note) {
   $('#pzr').onchange = ev => { S.pzRating = ev.target.value; if (S.daily) S.daily.finished = true; save(); };
   $('#daily').onclick = () => dailyPuzzles(!!(S.daily && S.daily.date === today() && S.daily.finished));
   $('#older').onclick = () => moreGames();
+  $('#opn').onclick = () => openings();
   $('#pgn2').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(morePGN); };
   navWire();
   $('#upd').onclick = () => begin(S.user, { update: true });
@@ -621,6 +625,21 @@ function prevFenOf(e) {
   return f;
 }
 function info(e) { if (!e._pi) e._pi = C.puzzleInfo(e.fen, e.pv && e.pv.length ? e.pv : [e.best], e.myMate, prevFenOf(e), e.prev); return e._pi; }
+// A clear example: the move cost at least 2 pawns (engine, before vs after the move) and the board is not a bare
+// endgame. Lessons and lists start with these, so the first position shows a mistake the player can feel.
+const PVAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+function swingOf(e) {
+  if (e._sw != null) return e._sw;
+  const rec = S.games[e.gameId], ev = rec && rec.ev; let v = 0;
+  if (ev && ev[e.i] && ev[e.i + 1]) {
+    const cp = s => s.m != null ? (s.m > 0 ? 2000 : -2000) : (s.c || 0);
+    v = (cp(ev[e.i]) - cp(ev[e.i + 1])) * (e.color === 'w' ? 1 : -1);
+  } else v = (e.lostMat || e.bestGain || 0) * 100;
+  return (e._sw = v);
+}
+function bareEnd(e) { let n = 0; for (const ch of e.fen.split(' ')[0]) if ('nbrqNBRQ'.includes(ch)) n++; return n <= 2; }
+function strong(e) { return swingOf(e) >= 200 && !bareEnd(e) && !(e.myMate > 0 && swingOf(e) < 300); }
+const byStrong = (a, b) => strong(b) - strong(a);
 function multiSteps(e) { const n = Math.ceil(((info(e).lineLen) || 1) / 2); return Math.max(2, Math.min(3, n)); }
 const catOf = e => (e.cat === 'other' ? 'other' : e.cat);
 
@@ -714,14 +733,14 @@ function ruleOf(e) {
 const TOP_HABITS = new Set(['movedDefender', 'p_fork', 'p_check', 'p_mate', 'm_free', 'm_mate', 'b_back', 'b_knight', 'b_long', 'b_quiet', 'grab']);
 const lossyE = e => e.lostMat >= 2 || e.theirMate > 0;
 const PATS = () => [
-  { key: 'king', pred: e => e.cat === 'king', t: L('Пропускаешь мат своему королю', 'You miss mates against you'), rule: C.CATS.king.rule },
+  { key: 'king', pred: e => e.cat === 'king', t: L('Пропускаешь мат своему королю', 'You allow mate against your king'), rule: C.CATS.king.rule },
   { key: 'fork', pred: e => e.lostMat >= 2 && e.punish === 'fork', t: L('Подставляешь фигуры под вилку', 'You walk into forks'), rule: L('Может одна его фигура бить две мои?', 'Can one of their pieces hit two of mine?') },
   { key: 'md', pred: e => e.lostMat >= 2 && !!e.movedDefender, t: L('Уводишь фигуру, которая защищала другую', 'You move away a piece that was defending another'), rule: L('Кого защищает фигура, которой я хожу?', 'What is the piece I move guarding?') },
-  { key: 'chk', pred: e => e.lostMat >= 2 && e.punish === 'check', t: L('Пропускаешь шах, после которого теряешь фигуру', 'You miss a check that wins a piece'), rule: L('Есть у соперника шах, который бьёт ещё и фигуру?', 'Does the opponent have a check that also hits a piece?') },
-  { key: 'hang', pred: e => e.cat === 'hang', t: L('Ставишь фигуру под бой', 'You put pieces where they get taken'), rule: C.CATS.hang.rule },
+  { key: 'chk', pred: e => e.lostMat >= 2 && e.punish === 'check', t: L('Допускаешь шах, после которого теряешь фигуру', 'Your move allows a check that wins your piece'), rule: L('После моего хода: есть у него шах, который бьёт и фигуру?', 'After my move: does he have a check that also hits a piece?') },
+  { key: 'hang', pred: e => e.cat === 'hang', t: L('Ставишь фигуру под бой', 'You put pieces where they can be taken'), rule: C.CATS.hang.rule },
   { key: 'threat', pred: e => e.cat === 'threat', t: L('Не замечаешь, что твою фигуру уже атакуют', "You don't notice your piece is already attacked"), rule: C.CATS.threat.rule },
   { key: 'mymate', pred: e => e.cat === 'missed' && e.myMate > 0, t: L('Не видишь свой мат', 'You miss your own mates'), rule: L('Король рядом? Перебери все свои шахи.', 'King nearby? Try all your checks.') },
-  { key: 'free', pred: e => e.cat === 'missed' && freeTake(e), t: L('Не забираешь подставленные фигуры', 'You leave free pieces on the board'), rule: L('Что соперник оставил без защиты?', 'What did the opponent leave unprotected?') },
+  { key: 'free', pred: e => e.cat === 'missed' && freeTake(e), t: L('Не забираешь фигуры, которые тебе отдали', "You don't take pieces left for free"), rule: L('Какую его фигуру можно взять даром?', 'Which of his pieces can I take for free?') },
   { key: 'win', pred: e => e.cat === 'missed', t: L('Упускаешь ход, который выигрывает материал', 'You miss moves that win material'), rule: C.CATS.missed.rule },
   { key: 'quiet', pred: e => e.cat === 'tactic' && (e.punish === 'attack' || e.punish === 'quiet'), t: L('Не видишь тихий ход соперника с угрозой', "You miss the opponent's quiet move with a threat"), rule: L('Какой его тихий ход создаёт угрозу?', 'Which quiet move of theirs makes a threat?') },
   { key: 'tactic', pred: e => e.cat === 'tactic', t: L('Не проверяешь ответ соперника на свой ход', "You don't check the opponent's reply to your move"), rule: C.CATS.tactic.rule },
@@ -752,7 +771,7 @@ function topThree() {
 // every position of one repeated mistake: the rule, a button to train it, and a clean list (tap a row to solve it).
 // No mini boards here: on a phone they were tiny and their captions overlapped.
 function t3Panel(t, pan) {
-  const list = lessonEvents(true).filter(t.pred).sort((a, b) => b.date - a.date);
+  const list = lessonEvents(true).filter(t.pred).sort((a, b) => byStrong(a, b) || b.date - a.date);
   let shown = 0;
   const row = (e, i) => `<li class="t3r"><button class="t3go" data-id="${esc(e.id)}"><span class="t3n">${i + 1}</span><span class="t3o">vs ${esc(e.opponent || '?')}<small>${esc(fmtDate(e.date))} · ${L('ход', 'move')} ${e.moveNo} · ${e.color === 'w' ? L('белые', 'White') : L('чёрные', 'Black')}</small></span><span class="t3s">${L('Решить', 'Solve')} ›</span></button>${safeUrl(e.url) ? `<a class="t3l" href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener" title="${L('Открыть партию', 'Open the game')}">${L('партия', 'game')} ↗</a>` : ''}</li>`;
   pan.innerHTML = `${ruleHero(t.rule, true)}
@@ -769,7 +788,8 @@ function t3Panel(t, pan) {
 // a lesson from a chosen list of positions (one pattern, or one position)
 function trainList(list, title) {
   const seen = S.cards || {};
-  const pick = list.slice().sort((a, b) => (!!seen[a.id] - !!seen[b.id]) || info(a).score - info(b).score).slice(0, 6);
+  const pick = list.slice().sort((a, b) => (!!seen[a.id] - !!seen[b.id]) || byStrong(a, b) || info(a).score - info(b).score).slice(0, 6);
+  const k = pick.findIndex(strong); if (k > 0) pick.unshift(pick.splice(k, 1)[0]);
   if (!pick.length) return;
   const ids = pick.map(e => e.id);
   const meta = Object.fromEntries(pick.map(e => [e.id, { tier: info(e).tier, w: title || '' }]));
@@ -788,10 +808,12 @@ function pickSet(evs, exclude) {
   const due = Object.entries(S.cards).filter(([id, c]) => byId[id] && c.due <= t && !exclude.has(id)).sort((a, b) => a[1].due < b[1].due ? -1 : 1).slice(0, 2);
   for (const [id] of due) add(byId[id]);
   // 2 positions for each of the 3 mistakes, interleaved (A B C A B C): mixing kinds teaches to tell them apart
-  const pools = T.map(x => evs.filter(e => x.pred(e) && !seen(e.id)).sort((a, b) => info(a).score - info(b).score || b.date - a.date));
+  const pools = T.map(x => evs.filter(e => x.pred(e) && !seen(e.id)).sort((a, b) => byStrong(a, b) || info(a).score - info(b).score || b.date - a.date));
   for (let round = 0; round < 2; round++) pools.forEach(p => add(p.find(e => !ids.includes(e.id))));
-  for (const e of evs.filter(e => !seen(e.id)).sort((a, b) => info(a).score - info(b).score)) { if (ids.length >= 6) break; add(e); }
+  for (const e of evs.filter(e => !seen(e.id)).sort((a, b) => byStrong(a, b) || info(a).score - info(b).score)) { if (ids.length >= 6) break; add(e); }
   if (ids.length < 4) for (const [id] of Object.entries(S.cards).filter(([id]) => byId[id]).sort((a, b) => a[1].box - b[1].box)) { if (ids.length >= 4) break; add(byId[id]); }
+  // the lesson opens on a clear example (a review may come later in the set)
+  const k = ids.findIndex(id => byId[id] && strong(byId[id])); if (k > 0) ids.unshift(ids.splice(k, 1)[0]);
   return { ids, meta };
 }
 function buildDay() {
@@ -804,8 +826,11 @@ function buildDay() {
 }
 function buildExtra() {
   const exclude = new Set([...(S.day && S.day.date === today() ? S.day.ids : []), ...(S.extra ? S.extra.ids : [])]);
-  let { ids, meta } = pickSet(lessonEvents(true), exclude);
-  if (ids.length < 4) ({ ids, meta } = pickSet(lessonEvents(true), new Set()));
+  const T = topThree(), all = lessonEvents(true);
+  const mine = T.length ? all.filter(e => T.some(x => x.pred(e))) : all;
+  let { ids, meta } = pickSet(mine, exclude);
+  if (ids.length < 4) ({ ids, meta } = pickSet(mine, new Set()));
+  if (ids.length < 4) ({ ids, meta } = pickSet(all, new Set()));
   S.extra = { date: today(), ids, meta, idx: 0, first: 0, finished: false, extra: true };
   S.mode = 'extra';
   save();

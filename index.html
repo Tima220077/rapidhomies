@@ -12,7 +12,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;800;900&display=swap" rel="stylesheet">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2218%22 fill=%22%232f8f6b%22/%3E%3Cpath d=%22M22 50h22l-3-8c5-3 7-8 5-14-2-7-9-11-16-10l-2-4-3 6c-4 3-6 8-5 12l8-2-6 10z%22 fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=26">
+<link rel="stylesheet" href="explore.css?v=27">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -248,9 +248,9 @@ ol.seq{margin:0;padding-left:22px;display:grid;gap:6px}ol.seq li.opp{color:#b453
 #retry{margin-top:10px;width:100%}
 /* phone: the main action sits at the bottom of the screen, under the thumb */
 @media (max-width:700px){
- #see .row,#after #next,#msg #retry{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;width:auto;margin:0}
+ #see .row,#after #next{position:fixed;left:12px;right:12px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:40;width:auto;margin:0}
  #see .row{display:flex;gap:8px;padding:8px;border-radius:22px;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);box-shadow:0 6px 24px rgba(0,0,0,.15)}
- #after #next,#msg #retry{box-shadow:0 6px 24px rgba(0,0,0,.22)}
+ #after #next{box-shadow:0 6px 24px rgba(0,0,0,.22)}
  .lesson{padding-bottom:110px}
 }
 .bline{display:grid;gap:8px}.bline:empty{display:none}.pos{color:#16794a}ol.seq li.me{color:inherit}
@@ -342,14 +342,31 @@ ol.seq{margin:0;padding-left:22px;display:grid;gap:6px}ol.seq li.opp{color:#b453
 /* the mistake name in lessons: readable, not a faint pill */
 .pill.pat{font-size:1rem;font-weight:700;color:#7d1416;background:#fde4e4;padding:6px 12px;border-radius:10px}
 @media (prefers-reduced-motion:reduce){#see .intro .rulehero,#see .play{animation:none}}
+/* v27: phone fixes. The lesson never gets wider than the screen; "Try again" sits under the text, not over it */
+@media (max-width:700px){
+ .play{grid-template-columns:minmax(0,1fr)}
+ .play>*,.side,.seetxt,.bwrap{min-width:0}
+ #see,.lesson{max-width:100vw;overflow-x:hidden}
+ .seetxt,.losscard,.msg{overflow-wrap:anywhere}
+ #see .row .btn{min-width:0;white-space:normal}
+ #msg #retry{position:static;margin-top:12px;width:100%}
+}
+/* v27: one main training button, the rest folded under "More" */
+.card.train .btn.big{width:100%;margin-top:6px}
+details.moreall>summary{cursor:pointer;font-weight:800;font-size:1.1rem;list-style:none}
+details.moreall>summary::-webkit-details-marker{display:none}
+details.moreall>summary::after{content:' ▾';opacity:.6}
+details.moreall[open]>summary::after{content:' ▴'}
+details.moreall .daily{margin:12px 0 4px}
+details.moreall h3.h{margin:18px 0 8px;font-size:1.05rem}
 </style>
 </head>
 <body>
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=26"></script>
-<script src="explore.js?v=26"></script>
-<script src="app.js?v=26"></script>
+<script src="core.js?v=27"></script>
+<script src="explore.js?v=27"></script>
+<script src="app.js?v=27"></script>
 </body>
 </html>

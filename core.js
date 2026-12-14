@@ -164,7 +164,12 @@
       const turn = ch.turn();
       if (ch.isCheckmate()) { out.push({ c: null, m: turn === 'w' ? -1 : 1, b: null, p: [] }); continue; }
       if (ch.isStalemate() || ch.isInsufficientMaterial()) { out.push({ c: 0, m: null, b: null, p: [] }); continue; }
-      const r = await analyse(fen, { nodes, multipv: 1 });
+      // speed: a light search where nothing can be learned. The first 8 plies are opening theory, and once the
+      // game is decided (mate on the board or 7+ pawns) a mistake no longer changes the result. Flagged moves are
+      // re-checked deeply in verifyGame anyway.
+      const pr = out[i - 1];
+      const light = i < 8 || (pr && (pr.m != null || Math.abs(pr.c || 0) >= 700));
+      const r = await analyse(fen, { nodes: light ? Math.min(nodes, 8000) : nodes, multipv: 1 });
       const L = r.lines[0] || { cp: 0, mate: null, pv: [] };
       const sgn = turn === 'w' ? 1 : -1;
       out.push({ c: L.mate != null ? null : sgn * L.cp, m: L.mate != null ? sgn * L.mate : null, b: L.pv[0] || null, p: L.pv.slice(0, 12) });
@@ -216,7 +221,7 @@
                what: 'Когда на часах оставалось мало времени, ошибок было заметно больше.' },
   };
   const CATS_EN = {
-    hang:    { title: 'You put pieces where they get taken', short: 'Pieces taken for free',
+    hang:    { title: 'You put pieces where they can be taken', short: 'Pieces under attack',
                rule: 'Is the square I move to attacked?',
                what: 'After your move a piece stood attacked and undefended, and the opponent took it.' },
     tactic:  { title: 'You miss opponent tactics', short: 'Opponent tactics',
@@ -228,7 +233,7 @@
     missed:  { title: 'You miss winning moves', short: 'Missed wins',
                rule: 'First: my checks and captures.',
                what: 'There was a move that mated or won material, and you played another one.' },
-    king:    { title: 'You miss mates against you', short: 'Mates against you',
+    king:    { title: 'You allow mate against your king', short: 'Mates against you',
                rule: 'Their checks? Does my king have air?',
                what: 'After your move the opponent had a forced mate.' },
     convert: { title: 'You don\'t finish won games', short: 'Won games',
@@ -987,9 +992,9 @@
         why: tr(`${of} серьёзных ошибок — после раздумья около ${sec(o.tErr)} сек (обычно ${sec(o.tMed)} сек). Долго считаешь свой вариант, а простой ответ соперника не проверяешь.`, `${of} serious mistakes came after thinking about ${sec(o.tErr)} s (usually ${sec(o.tMed)} s). You calculate your own line and skip the simple reply.`) + cmp() + ex(o.ex),
         rule: tr('Долго думал? В конце проверь его шахи и взятия.', 'Long think? At the end, check their checks and captures.') };
       case 'm_free': return {
-        title: tr('Не берёшь подставленные фигуры', 'You leave free pieces on the board'),
+        title: tr('Не забираешь фигуры, которые тебе отдали', "You don't take pieces left for free"),
         why: tr(`В ${of} упущенных выигрышей соперник своим ходом подставил фигуру, а ты её не взял.`, `In ${of} missed wins the opponent's last move hung a piece and you did not take it.`) + ex(o.ex),
-        rule: tr('Что соперник оставил без защиты?', 'What did the opponent leave unprotected?') };
+        rule: tr('Какую его фигуру можно взять даром?', 'Which of his pieces can I take for free?') };
       case 'm_mate': return {
         title: tr('Не видишь свой мат', 'You miss your own mates'),
         why: tr(`В ${of} упущенных выигрышей у тебя был мат, а ты сыграл другой ход.`, `In ${of} missed wins you had mate and played something else.`) + ex(o.ex),
@@ -1032,18 +1037,18 @@
             rule: tr('Проверь его линии и диагонали до края доски.', 'Follow their lines and diagonals to the edge.') },
         }[o.id]; }
       case 'p_fork': return {
-        title: o.piece && FORK_BY[o.piece] ? tr(`Пропускаешь вилки ${FORK_BY[o.piece][0]}`, `You walk into ${FORK_BY[o.piece][1]} forks`) : tr('Пропускаешь вилки', 'You walk into forks'),
+        title: o.piece && FORK_BY[o.piece] ? tr(`Подставляешь фигуры под вилку ${FORK_BY[o.piece][0]}`, `You walk into ${FORK_BY[o.piece][1]} forks`) : tr('Подставляешь фигуры под вилку', 'You walk into forks'),
         why: tr(`${of} потерь материала — вилка: одна фигура соперника била сразу две твои.`, `${of} material losses were forks: one enemy piece hit two of yours.`) + (o.piece ? tr(` ${o.pieceK} из них ставил ${N_RU_NOM[o.piece]}.`, ` ${o.pieceK} of them by the ${N_EN[o.piece]}.`) : ''),
         rule: o.piece === 'n' ? tr('После хода: не стоят ли две твои фигуры (или фигура и король) на одном прыжке коня соперника?', 'After your move: are two of your pieces (or a piece and the king) one enemy knight jump apart?')
           : tr('После хода: есть ли у соперника ход, который бьёт сразу две твои фигуры или короля и фигуру?', 'After your move: does the opponent have a move that hits two of your pieces, or king and piece?') };
       case 'p_mate': return {
-        title: tr('Пропускаешь мат своему королю', 'You miss mates against you'),
+        title: tr('Пропускаешь мат своему королю', 'You allow mate against your king'),
         why: tr(`${of} самых дорогих ошибок: после твоего хода у соперника был форсированный мат.`, `${of} of your costliest mistakes: after your move the opponent had a forced mate.`),
         rule: tr('Какие шахи у соперника? Есть у короля форточка?', 'Their checks? Does my king have air?') };
       case 'p_check': return {
-        title: tr('Пропускаешь шах с выигрышем', 'You miss checks that win material'),
+        title: tr('Допускаешь шах, после которого теряешь фигуру', 'Your move allows a check that wins your piece'),
         why: tr(`${of} потерь материала начинались с шаха: шах выигрывает темп, следующим ходом соперник забирает фигуру.`, `${of} material losses began with a check: it gains a tempo, then a piece falls.`),
-        rule: tr('Есть у соперника шах, который бьёт ещё и фигуру?', 'Does the opponent have a check that also hits a piece?') };
+        rule: tr('После моего хода: есть у него шах, который бьёт и фигуру?', 'After my move: does he have a check that also hits a piece?') };
     }
     return { title: o.id, why: '', rule: '' };
   }
