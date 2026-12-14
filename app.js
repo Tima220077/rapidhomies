@@ -1,0 +1,2078 @@
+{
+'use strict';
+const { Chess } = window.ChessLib;
+const C = window.Coach;
+const $ = s => document.querySelector(s);
+const app = $('#app');
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WANT = 100;         // rapid games for the first diagnosis
+const NODES = 30000;      // engine budget per position for the bulk pass
+const MAX_KEEP = 250;     // games kept on this device
+const MORE = 20;          // older games per "analyse more" click
+const SET = 4;            // positions per lesson
+
+// ---------------- language ----------------
+let LANG = 'ru';
+const L = (ru, en) => (LANG === 'en' ? en : ru);
+const pl = (n, r1, r2, r5, e1, en) => (LANG === 'en' ? (n === 1 ? e1 : en) : C.plural(n, r1, r2, r5));
+const num = x => (LANG === 'en' ? String(x) : String(x).replace('.', ','));
+let rerender = null;
+function setLang(l, redraw) {
+  LANG = l === 'en' ? 'en' : 'ru';
+  C.setLang(LANG);
+  LS.set('coach:lang', LANG);
+  document.documentElement.lang = LANG;
+  document.title = L('Шахматный тренер', 'Chess coach');
+  for (const b of document.querySelectorAll('.langbar [data-l]')) b.setAttribute('aria-pressed', String(b.dataset.l === LANG));
+  if (redraw && rerender) rerender();
+}
+
+// ---------------- storage ----------------
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+};
+const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const addDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); const t = new Date(y, m - 1, d + n); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0'); };
+const daysBetween = (a, b) => { const p = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }; return Math.round((p(b) - p(a)) / 864e5); };
+// short notation: Russian piece letters in RU (Кf5, Сxe5, 0-0), plain SAN in EN
+const RU_PC = { K: 'Кр', Q: 'Ф', R: 'Л', B: 'С', N: 'К' };
+const SN = san => (!san ? '' : LANG === 'en' ? san : String(san).replace(/^O-O-O/, '0-0-0').replace(/^O-O/, '0-0').replace(/^[KQRBN]/, c => RU_PC[c]).replace(/=([QRBN])/, (x, c) => '=' + RU_PC[c]));
+const fmtDate = ms => ms ? new Date(ms).toLocaleDateString(LANG === 'en' ? 'en-GB' : 'ru-RU', { day: 'numeric', month: 'long' }) : '';
+
+let S = null; // current player state
+let STFULL = false; // browser storage ran out
+function key(u) { return 'coach:v1:' + u.toLowerCase(); }
+function load(u) {
+  return LS.get(key(u), null) || { user: u, games: {}, baseline: null, cards: {}, day: null, log: [] };
+}
+function save() {
+  if (!S) return;
+  // keep the newest games only
+  const ids = Object.keys(S.games).sort((a, b) => (S.games[b].end || 0) - (S.games[a].end || 0));
+  for (const id of ids.slice(MAX_KEEP)) delete S.games[id];
+  if (!LS.set(key(S.user), S)) {
+    // storage full: drop the oldest games (not the PGNs, which openings and re-analysis need)
+    const old = Object.keys(S.games).sort((a, b) => (S.games[a].end || 0) - (S.games[b].end || 0));
+    let ok = false;
+    while (old.length > 20 && !ok) { for (const id of old.splice(0, 20)) delete S.games[id]; ok = LS.set(key(S.user), S); }
+    if (!ok) { console.warn('coach: storage is full'); STFULL = true; }
+  }
+  LS.set('coach:last', S.user);
+}
+
+// ---------------- engine ----------------
+class Engine {
+  constructor() {
+    this.cb = null; this.lines = {}; this.chain = Promise.resolve();
+    this.ready = (async () => {
+      // Download the engine on the main thread and hand it to the worker as a blob:
+      // some in-app browsers block network requests made from inside workers.
+      let url = 'engine/stockfish-18-lite-single.js';
+      try {
+        const r = await fetch('engine/stockfish-18-lite-single.wasm');
+        if (r.ok) url += '#' + encodeURIComponent(URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' })));
+      } catch (e) { /* fall back to the worker loading it itself */ }
+      this.w = new Worker(url);
+      this.w.onmessage = e => this.on(String(e.data));
+      this.w.onerror = () => this.fail();
+      const ok = new Promise((res, rej) => { this._ok = res; this._rej = rej; setTimeout(() => { if (this._ok) { this.fail(); rej(new Error('engine-timeout')); } }, 45000); });
+      this.send('uci'); this.send('setoption name Hash value 32'); this.send('isready');
+      return ok;
+    })();
+  }
+  send(c) { this.w.postMessage(c); }
+  // the worker crashed or a search never finished: answer the waiting search and start fresh next time
+  fail() {
+    clearTimeout(this.dog);
+    const cb = this.cb; this.cb = null;
+    try { this.w.terminate(); } catch (e) {}
+    if (engine === this) engine = null;
+    this.dead = true;
+    if (this._ok && this._rej) { this._ok = null; this._rej(new Error('engine-crash')); }
+    if (cb) cb({ lines: [], failed: true });
+  }
+  on(l) {
+    if (l === 'readyok' && this._ok) { this._ok(); this._ok = null; return; }
+    if (!this.cb) return;
+    if (l.startsWith('info') && l.includes(' pv ')) {
+      const mp = +((l.match(/ multipv (\d+)/) || [0, 1])[1]);
+      if (/ (lower|upper)bound /.test(l) && this.lines[mp]) return; // keep the last exact line (full PV)
+      const cp = l.match(/score cp (-?\d+)/), mt = l.match(/score mate (-?\d+)/);
+      this.lines[mp] = { cp: cp ? +cp[1] : null, mate: mt ? +mt[1] : null, pv: l.split(' pv ')[1].trim().split(' ') };
+    } else if (l.startsWith('bestmove')) {
+      clearTimeout(this.dog);
+      const cb = this.cb; this.cb = null;
+      const out = Object.keys(this.lines).map(Number).sort((a, b) => a - b).map(k => this.lines[k]);
+      const bm = l.split(' ')[1];
+      if (!out.length && bm && bm !== '(none)') out.push({ cp: 0, mate: null, pv: [bm] });
+      cb({ lines: out });
+    }
+  }
+  analyse(fen, o) {
+    const run = () => new Promise(res => {
+      if (this.dead) return res({ lines: [], failed: true });
+      if (o && o.token && o.token !== cardToken) return res({ lines: [], stale: true }); // the screen that asked is gone
+      this.lines = {}; this.cb = res;
+      this.dog = setTimeout(() => this.fail(), 30000);
+      if (o && o.newgame) { this.send('ucinewgame'); }
+      this.send('setoption name MultiPV value ' + ((o && o.multipv) || 1));
+      this.send('position fen ' + fen);
+      this.send('go nodes ' + ((o && o.nodes) || NODES));
+    });
+    const p = this.chain.then(run);
+    this.chain = p.catch(() => {});
+    return p;
+  }
+}
+let engine = null;
+function getEngine() { if (!engine) engine = new Engine(); return engine; }
+
+// ---------------- Chess.com import ----------------
+async function getJSON(url, tries) {
+  let r;
+  const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 20000);
+  try {
+    try { r = await fetch(url, { signal: ac.signal }); } catch (e) { throw new Error('network'); }
+    if (r.status === 404) throw new Error('notfound');
+    if (r.status === 429) { clearTimeout(t); if ((tries || 0) >= 3) throw new Error('http429'); await new Promise(s => setTimeout(s, 1500)); return getJSON(url, (tries || 0) + 1); }
+    if (!r.ok) throw new Error('http' + r.status);
+    try { return await r.json(); } catch (e) { throw new Error('network'); }
+  } finally { clearTimeout(t); }
+}
+// Chess.com has no time-control filter: games come only as whole monthly archives. So: newest months first,
+// 3 months at a time, keep only rapid, stop as soon as there are enough (or after a year with almost no rapid).
+async function fetchRecent(user, want, onStep) {
+  const archives = (await getJSON('https://api.chess.com/pub/player/' + encodeURIComponent(user.toLowerCase()) + '/games/archives')).archives || [];
+  const rapid = []; let any = 0;
+  const months = archives.slice(-36).reverse();
+  for (let k = 0; k < months.length; k += 3) {
+    const batch = await Promise.all(months.slice(k, k + 3).map(u => getJSON(u).catch(() => ({ games: [] }))));
+    for (const { games } of batch) for (const g of (games || []).slice().reverse()) {
+      if (g.rules !== 'chess' || !g.pgn) continue;
+      any++; if (g.time_class === 'rapid') rapid.push(g);
+    }
+    onStep && onStep(rapid.length);
+    if (rapid.length >= want) break;
+    if (k + 3 >= 12 && rapid.length < 5) break; // a year with almost no rapid: this player does not play it
+  }
+  if (rapid.length < 5 && any) { const err = new Error('norapid'); err.n = rapid.length; throw err; }
+  return rapid.slice(0, want);
+}
+
+// Older games that are not analysed yet (for "analyse more games").
+async function fetchOlder(user, want, have, onStep) {
+  const archives = (await getJSON('https://api.chess.com/pub/player/' + encodeURIComponent(user.toLowerCase()) + '/games/archives')).archives || [];
+  const out = [];
+  for (let k = archives.length - 1; k >= 0 && k >= archives.length - 120; k--) {
+    const { games } = await getJSON(archives[k]);
+    for (const g of (games || []).slice().reverse()) {
+      if (g.rules !== 'chess' || !g.pgn || have.has(g.url)) continue;
+      if (g.time_class !== 'rapid') continue;
+      out.push(g);
+    }
+    onStep && onStep(out.length);
+    if (out.length >= want) break;
+  }
+  return out.slice(0, want);
+}
+
+// ---------------- analysis pipeline ----------------
+function summarize(rec) {
+  const g = C.parseGame({ pgn: rec.pgn, url: rec.url, time_class: rec.tc, end_time: rec.end / 1000 }, S.user);
+  return g ? C.classifyGame(g, rec.ev) : null;
+}
+function refreshSummaries() {
+  for (const rec of Object.values(S.games)) if (rec.ev && (!rec.sum || rec.sum.v !== C.VERSION) && rec.pgn) rec.sum = summarize(rec);
+}
+async function analyseList(list, onProg) {
+  const parsed = list.map(g => ({ raw: g, p: C.parseGame(g, S.user) })).filter(x => x.p && !S.games[x.p.id]);
+  const total = parsed.reduce((a, x) => a + x.p.fens.length, 0);
+  let done = 0, next = 0, finished = 0; const t0 = performance.now();
+  // games are independent: several engines (one per CPU core, max 4) analyse different games at once.
+  // Same engine, same node budget per position, so the result is the same as one by one, only faster.
+  const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4;
+  const W = Math.max(1, Math.min(4, cores - 1, mem < 4 ? 2 : 4, parsed.length));
+  async function worker(id) {
+    let eng = id === 0 ? getEngine() : new Engine();
+    try { await eng.ready; } catch (e) { if (id > 0) return; eng = getEngine(); await eng.ready; }
+    while (next < parsed.length) {
+      const gi = next++;
+      const { raw, p } = parsed[gi];
+      let mine = 0;
+      const run = () => C.analyseGame(p, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, {
+        nodes: NODES,
+        onPosition: () => { done++; mine++; if (done % 4 === 0) onProg(Math.min(finished, parsed.length - 1), parsed.length, done, total, (performance.now() - t0) / done); },
+      });
+      let ev;
+      // if the engine crashes mid-game, start a fresh one and redo this game once; never save fake evals
+      try { ev = await run(); }
+      catch (err) { save(); done -= mine; mine = 0; eng = id === 0 ? getEngine() : new Engine(); await eng.ready; ev = await run(); }
+      // deeper re-check of the moves flagged as mistakes (keeps the fast evals if the engine fails here)
+      try { ev = await C.verifyGame(p, ev, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, { nodes: 200000 }); } catch (err) {}
+      const slim = ev.map(s => ({ c: s.c, m: s.m, b: s.b, p: (s.p || []).slice(0, 8) }));
+      S.games[p.id] = { url: p.url, tc: p.timeClass, end: p.date, pgn: raw.pgn, ev: slim, sum: C.classifyGame(p, slim) };
+      finished++;
+      if (finished % 3 === 0) save();
+    }
+    if (id > 0) try { eng.w.terminate(); } catch (e) {}
+  }
+  await Promise.all(Array.from({ length: W }, (_, i) => worker(i)));
+  save();
+  return parsed.length;
+}
+
+// ---------------- derived views ----------------
+// Rapid only: the app is for players who think over their moves (product decision, 2026-12-11).
+// PGN imports without a time control are kept.
+const isSlow = tc => !tc || tc === 'rapid';
+function tcCounts() { const g = Object.values(S.games); return { slow: g.filter(x => isSlow(x.tc)).length, fast: g.filter(x => !isSlow(x.tc)).length }; }
+function summaries() { return Object.values(S.games).filter(g => isSlow(g.tc)).map(g => g.sum).filter(Boolean).sort((a, b) => a.date - b.date); }
+function allEvents() {
+  return summaries().flatMap(s => s.events.map(e => ({ ...e, id: s.id + '#' + e.i })));
+}
+// WHY the player errs (situations + board habits), and the personal rule for one mistake
+function whyList() { return C.buildWhy(summaries(), allEvents()); }
+const WHY_HIT = {
+  fast: e => e.sit && e.sit.fast, slow: e => e.sit && e.sit.slow, m_free: e => e.labels.includes('missed') && e.bestSan && e.bestSan.includes('x'), m_mate: e => e.labels.includes('missed') && e.myMate > 0, afterCap: e => e.sit && e.sit.afterCap, afterCheck: e => e.sit && e.sit.afterCheck,
+  grab: e => e.sit && e.sit.grab, ahead: e => e.sit && e.sit.ahead,
+  movedDefender: e => !!e.movedDefender, b_back: e => !!(C.unseenOf(e) || {}).b_back, b_quiet: e => !!(C.unseenOf(e) || {}).b_quiet, b_knight: e => !!(C.unseenOf(e) || {}).b_knight, b_long: e => !!(C.unseenOf(e) || {}).b_long, p_fork: e => e.punish === 'fork', p_mate: e => /^mate/.test(e.punish || ''), p_check: e => e.punish === 'check',
+};
+function ruleFor(e, why) { const w = (why || whyList()).find(w => WHY_HIT[w.id] && WHY_HIT[w.id](e)); return w ? w.rule : null; }
+function whyHTML(why) {
+  if (!why.length) return `<div class="whybox"><p class="kicker">${L('Почему это происходит', 'Why it happens')}</p><p class="muted small">${L('Пока не видно ситуации, в которой ты ошибаешься заметно чаще, чем обычно. Я не буду гадать. Добавь старые партии (кнопка ниже), и с большим числом партий причина станет видна.', 'No situation yet where you err clearly more than usual. I will not guess: add older games (button below), and with more games the reason becomes visible.')}</p></div>`;
+  return `<div class="whybox"><p class="kicker">${L('Почему это происходит', 'Why it happens')}</p>
+    ${why.slice(0, 3).map((w, i) => `<details class="why" ${i === 0 ? 'open' : ''}><summary><b>${esc(w.title)}</b> <span class="tag ${w.tier}">${w.tier === 'own' ? L('это именно твоё', 'this is yours') : w.tier === 'hint' ? L('гипотеза', 'hypothesis') : L('как у многих', 'common')}</span></summary><p>${esc(w.why)}</p></details>`).join('')}</div>`;
+}
+function progressView(sums) {
+  const base = S.baseline ? new Set(S.baseline.ids) : null;
+  const after = base ? sums.filter(s => !base.has(s.id)) : [];
+  if (base && after.length >= 10) return { mode: 'baseline', cmp: C.compare(sums.filter(s => base.has(s.id)), after), n2: after.length };
+  const half = Math.floor(sums.length / 2);
+  return { mode: 'split', cmp: C.compare(sums.slice(0, half), sums.slice(half)), sinceBase: after.length };
+}
+
+// ---------------- board ----------------
+const FILES = 'abcdefgh';
+function boardHTML(fen, o) {
+  o = o || {};
+  const ch = new Chess(fen); const flip = o.flip;
+  const hl = o.hl || {};
+  let h = `<div class="board${o.small ? ' small' : ''}" data-flip="${!!flip}" role="grid" aria-label="${L('Шахматная доска', 'Chessboard')}">`;
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const file = flip ? 7 - f : f, rank = flip ? r + 1 : 8 - r;
+    const sq = FILES[file] + rank; const p = ch.get(sq);
+    const dark = (file + rank) % 2 === 1 ? ' d' : '';
+    const cls = 'sq' + dark + (hl[sq] ? ' ' + hl[sq] : '');
+    const coord = (r === 7 ? `<i class="cf">${FILES[file]}</i>` : '') + (f === 0 ? `<i class="cr">${rank}</i>` : '');
+    h += `<button class="${cls}" data-sq="${sq}" tabindex="${o.small ? -1 : 0}" aria-label="${sq}${p ? ' ' + C.NAME_NOM[p.type] : ''}">${coord}${p ? `<span class="pc ${p.color}${p.type}"></span>` : ''}</button>`;
+  }
+  return h + (o.arrows && o.arrows.length ? arrowsSVG(o.arrows, flip) : '') + '</div>';
+}
+// coloured arrows over the board: bad = your move, opp = opponent's reply, best = the right move
+function arrowsSVG(arrows, flip) {
+  const col = { bad: '#e5484d', opp: '#f59e0b', best: '#22a06b' };
+  const xy = sq => { const f = sq.charCodeAt(0) - 97, r = +sq[1]; return [(flip ? 7 - f : f) + 0.5, (flip ? r - 1 : 8 - r) + 0.5]; };
+  let d = '<defs>' + Object.entries(col).map(([k, c]) => `<marker id="ah-${k}" viewBox="0 0 4 4" refX="2" refY="2" markerWidth="2.2" markerHeight="2.2" orient="auto"><path d="M0,0 L4,2 L0,4 z" fill="${c}"/></marker>`).join('') + '</defs>';
+  for (const a of arrows) {
+    if (!a.uci || a.uci.length < 4) continue;
+    const [x1, y1] = xy(a.uci.slice(0, 2)), [x2, y2] = xy(a.uci.slice(2, 4));
+    const len = Math.hypot(x2 - x1, y2 - y1) || 1, k = (len - 0.32) / len;
+    d += `<line x1="${x1}" y1="${y1}" x2="${x1 + (x2 - x1) * k}" y2="${y1 + (y2 - y1) * k}" stroke="${col[a.c]}" stroke-width="0.17" stroke-linecap="round" opacity="0.88" marker-end="url(#ah-${a.c})"/>`;
+  }
+  return `<svg class="arrows" viewBox="0 0 8 8" aria-hidden="true">${d}</svg>`;
+}
+// one mistake as a picture + 3-4 short coloured lines (same colours as the arrows)
+function storyHTML(e, o) {
+  const st = C.story(e);
+  const lines = (o && o.skip) ? st.lines.filter(l => !o.skip.includes(l.c)) : st.lines;
+  return `<div class="story">${o && o.noBoard ? '' : boardHTML(e.fen, { small: true, flip: e.color === 'b', arrows: st.arrows })}
+    <ul>${lines.map(l => `<li class="${l.c}">${esc(l.t)}</li>`).join('')}</ul></div>`;
+}
+
+// ---------------- screens ----------------
+let screenTok = 0;
+// ---- free analysis board (explore.js) shown in place of the lesson board ----
+let XP = null;
+function xpClose() {
+  if (XP) { try { XP.destroy(); } catch (e) {} XP = null; }
+  const x = $('#xp'); if (x) { x.hidden = true; x.innerHTML = ''; }
+  const b = document.querySelector('.play .bwrap'); if (b) b.hidden = false;
+}
+function xpOpen(o) {
+  xpClose();
+  const x = $('#xp'), b = document.querySelector('.play .bwrap');
+  if (!x || !window.Explorer) return null;
+  if (b) b.hidden = true; x.hidden = false;
+  XP = window.Explorer.mount(x, Object.assign({ lang: LANG }, o));
+  return XP;
+}
+const uciLine = (fen, sans) => { const c = new Chess(fen), out = []; for (const s of sans || []) { let m = null; try { m = c.move(s); } catch (e) {} if (!m) break; out.push(m.from + m.to + (m.promotion || '')); } return out; };
+function shell(inner, redraw) {
+  xpClose();
+  screenTok++; cardToken = null; // any engine search for the old screen is now stale
+  app.innerHTML = inner;
+  rerender = redraw || null;
+  window.scrollTo(0, 0);
+}
+
+function startScreen(err) {
+  const last = LS.get('coach:last', '');
+  shell(`
+  <section class="hero band">
+    <div class="hero-in">
+      <h1>${L('Учись на своих же партиях', 'Learn from your own games')}</h1>
+      <p class="lead">${L('Найду ошибку, которую ты повторяешь, и дам урок на твоих позициях.', 'I find the mistake you repeat and train it on your own positions.')}</p>
+      <form id="f" class="start" autocomplete="off">
+        <label for="u" class="sr">${L('Ник на Chess.com', 'Chess.com username')}</label>
+        <input id="u" name="u" placeholder="${L('Твой ник на Chess.com', 'Your Chess.com username')}" value="${esc(last)}" required spellcheck="false" autocapitalize="off">
+        <button class="btn big" type="submit">${L('Разобрать мои партии', 'Analyse my games')}</button>
+      </form>
+      ${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
+      <p class="sub">${L('Или', 'Or')} <label class="link" for="pgn">${L('загрузи файл PGN', 'upload a PGN file')}</label> ${L('с партиями.', 'with your games.')} <input type="file" id="pgn" accept=".pgn,text/plain" hidden></p>
+    </div>
+    <div class="hero-pic" aria-hidden="true">${boardHTML('r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4', { small: true, hl: { h5: 'from', f7: 'to' } })}</div>
+  </section>
+  <section class="band how">
+    <div class="steps">
+      <div><b>1</b><h3>${L('Разбор', 'Analysis')}</h3><p>${L(`Stockfish проверяет ${WANT} последних партий в рапид.`, `Stockfish checks your last ${WANT} rapid games.`)}</p></div>
+      <div><b>2</b><h3>${L('3 твои ошибки', 'Your 3 mistakes')}</h3><p>${L('Только те, что повторяются.', 'Only the ones that repeat.')}</p></div>
+      <div><b>3</b><h3>${L('Урок на 4 минуты', 'A 4-minute lesson')}</h3><p>${L('Смотришь, как ошибся, и сам находишь ход лучше.', 'Watch the mistake, then find a better move yourself.')}</p></div>
+    </div>
+    <details class="why"><summary>${L('Почему это работает', 'Why this works')}</summary><ul>
+      ${L(`<li><b>Сам ищешь ход, а не смотришь разбор.</b> Попытка вспомнить и найти ответ запоминается лучше, чем перечитывание (Roediger и Karpicke, 2006). Даже неудачная попытка перед ответом помогает (Kornell и соавт., 2009).</li>
+      <li><b>Повтор через паузу.</b> Позиция возвращается через 1, 3, 7 и 21 день: распределённая практика надёжнее, чем всё за один раз (Cepeda и соавт., 2006).</li>
+      <li><b>Твои ошибки, а не чужие задачи.</b> Целенаправленная работа над своими слабостями с быстрой обратной связью — основа «осознанной практики»; у шахматистов сильнее всего с рейтингом связана именно серьёзная самостоятельная работа (Charness и соавт., 2005).</li>
+      <li><b>Честная статистика.</b> Ошибка считается на каждую подходящую позицию, а «стало лучше» пишется только если разница больше случайной.</li>`,
+      `<li><b>You find the move instead of reading an analysis.</b> Trying to recall and find the answer sticks better than re-reading (Roediger and Karpicke, 2006). Even a failed attempt before seeing the answer helps (Kornell et al., 2009).</li>
+      <li><b>Spaced repeats.</b> A position comes back after 1, 3, 7 and 21 days: spread-out practice works better than doing it all at once (Cepeda et al., 2006).</li>
+      <li><b>Your mistakes, not someone else's puzzles.</b> Focused work on your own weaknesses with quick feedback is the core of deliberate practice; in chess, serious study alone is what relates most strongly to rating (Charness et al., 2005).</li>
+      <li><b>Honest numbers.</b> Mistakes are counted per position where they were possible, and "better" is shown only when the difference is bigger than chance.</li>`)}
+    </ul></details>
+  </section>`, () => startScreen(err));
+  $('#f').onsubmit = e => { e.preventDefault(); const u = $('#u').value.trim().replace(/^@/, ''); if (u) begin(u); };
+  $('#pgn').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(beginPGN); };
+}
+
+let lastLoad = [0, null, null];
+function loadingScreen() {
+  shell(`<section class="band load"><div class="card loadcard">
+    <div class="ring"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" class="track"/><circle cx="60" cy="60" r="52" class="bar" id="bar"/></svg><span id="pct">0%</span></div>
+    <h2 id="lt">${L('Скачиваю партии…', 'Downloading games…')}</h2><p id="ls" class="muted">${L('Это нужно сделать только один раз.', 'This only needs to happen once.')}</p>
+    <p class="tip">${L('Пока ждёшь: сильные игроки отличаются не тем, что знают больше дебютов, а тем, что реже «зевают». Это и будем тренировать.',
+      'While you wait: strong players don\'t stand out by knowing more openings, but by blundering less often. That is what we will train.')}</p>
+  </div></section>`, () => { const [p] = lastLoad; loadingScreen(); setLoad(p); });
+}
+function setLoad(p, t, s) {
+  lastLoad = [p, t, s];
+  const bar = $('#bar'); if (!bar) return;
+  const C2 = 2 * Math.PI * 52; bar.style.strokeDasharray = C2; bar.style.strokeDashoffset = C2 * (1 - p);
+  $('#pct').textContent = Math.round(p * 100) + '%';
+  if (t) $('#lt').textContent = t; if (s != null) $('#ls').textContent = s;
+}
+function errText(e) {
+  return e.message === 'notfound' ? L('Не нашёл такого игрока на Chess.com. Проверь ник.', 'No such player on Chess.com. Check the username.')
+    : e.message === 'norapid' ? L(`У этого игрока ${e.n ? `всего ${e.n} ${C.plural(e.n, 'партия', 'партии', 'партий')}` : 'нет партий'} в рапид на Chess.com, а нужно хотя бы 5. Тренер разбирает только рапид (10 минут и дольше): там есть время подумать, и ошибки показывают настоящие привычки. Сыграй несколько партий в рапид и возвращайся.`, `This player has ${e.n || 'no'} rapid games on Chess.com; at least 5 are needed. The coach only analyses rapid (10 minutes or more): there is time to think, so mistakes show real habits. Play a few rapid games and come back.`)
+    : e.message === 'nogames' ? L('У этого игрока нет обычных шахматных партий.', 'This player has no standard chess games.')
+    : e.message === 'nomore' ? L('Больше старых партий на Chess.com не нашлось.', 'No more older games found on Chess.com.')
+    : e.message === 'network' ? L('Не получилось связаться с Chess.com. Проверь интернет или загрузи файл PGN.', 'Could not reach Chess.com. Check your internet or upload a PGN file.')
+    : e.message === 'engine-crash' ? L('Шахматный движок остановился (часто из-за нехватки памяти). Готовые партии сохранены: нажми «Обновить партии», чтобы продолжить.', 'The chess engine stopped (often low memory). Finished games are saved: press Refresh games to continue.')
+    : e.message === 'engine-timeout' ? L('Шахматный движок не запустился в этом браузере. Попробуй Chrome, Safari или Firefox последней версии.', 'The chess engine did not start in this browser. Try an up-to-date Chrome, Safari or Firefox.')
+    : L('Что-то пошло не так: ', 'Something went wrong: ') + e.message;
+}
+
+async function begin(user, opts) {
+  S = load(user);
+  loadingScreen();
+  try {
+    const list = await fetchRecent(user, WANT, n => setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`)));
+    if (!list.length) throw new Error('nogames');
+    if (list[0] && list[0].pgn) {
+      const p = C.parseGame(list[0], user); // fix the exact spelling of the username
+      if (p) { const h = /\[White "([^"]+)"\]/.exec(list[0].pgn); const b = /\[Black "([^"]+)"\]/.exec(list[0].pgn); S.user = [h && h[1], b && b[1]].find(x => x && x.toLowerCase() === user.toLowerCase()) || user; }
+    }
+    await runAnalysis(list);
+  } catch (e) {
+    const m = errText(e);
+    if (Object.keys(S.games).length >= ((opts && opts.update) ? 1 : 5)) { if (!S.baseline) S.baseline = { at: Date.now(), ids: Object.keys(S.games) }; save(); home(m); return; }
+    startScreen(m);
+  }
+}
+
+// Analyse older games (or games from a PGN file) on top of what is already there.
+async function addGames(getList) {
+  loadingScreen();
+  try {
+    const list = await getList();
+    if (!list.length) throw new Error('nomore');
+    const before = new Set(Object.keys(S.games));
+    await runAnalysis(list, true);
+    // games played before the first diagnosis belong to the "before training" baseline
+    const added = Object.keys(S.games).filter(id => !before.has(id));
+    if (S.baseline) for (const id of added) if ((S.games[id].end || 0) < S.baseline.at && !S.baseline.ids.includes(id)) S.baseline.ids.push(id);
+    save();
+    home(added.length ? L(`Готово: разобрал ещё ${added.length} ${C.plural(added.length, 'партию', 'партии', 'партий')}. Новые позиции добавлены в уроки.`, `Done: analysed ${added.length} more ${added.length === 1 ? 'game' : 'games'}. New positions were added to your lessons.`)
+      : L('Новых партий не нашлось.', 'No new games found.'));
+  } catch (e) { home(errText(e)); }
+}
+function moreGames() {
+  const n = Math.min(MORE, MAX_KEEP - Object.keys(S.games).length);
+  addGames(() => fetchOlder(S.user, n, new Set(Object.keys(S.games)), k => setLoad(0.02, L('Ищу старые партии…', 'Looking for older games…'), L(`Нашёл ${k}`, `Found ${k}`))));
+}
+function morePGN(text) {
+  addGames(async () => C.splitPgn(text).map(pgn => ({ pgn })).filter(g => { const p = C.parseGame(g, S.user); return p && !S.games[p.id]; }).reverse().slice(0, 60));
+}
+
+async function beginPGN(text) {
+  const games = C.splitPgn(text);
+  const names = {};
+  for (const g of games) for (const t of ['White', 'Black']) { const m = new RegExp('\\[' + t + ' "([^"]+)"\\]').exec(g); if (m) names[m[1]] = (names[m[1]] || 0) + 1; }
+  const user = Object.keys(names).sort((a, b) => names[b] - names[a])[0];
+  if (!user) return startScreen(L('В файле не нашлось партий.', 'No games found in the file.'));
+  S = load(user);
+  loadingScreen();
+  const list = games.map(pgn => ({ pgn })).reverse().slice(0, WANT);
+  try { await runAnalysis(list); } catch (e) { startScreen(L('Не получилось разобрать файл: ', 'Could not read the file: ') + e.message); }
+}
+
+async function runAnalysis(list, noHome) {
+  const fresh = list.filter(g => { const p = C.parseGame(g, S.user); return p && !S.games[p.id]; });
+  if (fresh.length) {
+    setLoad(0.03, L('Запускаю Stockfish…', 'Starting Stockfish…'), L('Шахматный движок работает прямо в твоём браузере.', 'The chess engine runs right in your browser.'));
+    S.pending = true;
+    await analyseList(fresh, (gi, gn, done, total, msPer) => {
+      const left = Math.max(0, Math.round(((total - done) * msPer) / 1000));
+      setLoad(0.03 + 0.97 * done / total, L(`Разбираю партию ${gi + 1} из ${gn}`, `Analysing game ${gi + 1} of ${gn}`),
+        left > 75 ? L(`Осталось около ${Math.round(left / 60)} мин.`, `About ${Math.round(left / 60)} min left`) : L(`Осталось около ${left} сек.`, `About ${left} s left`));
+    });
+  }
+  delete S.pending;
+  refreshSummaries();
+  if (!S.baseline) S.baseline = { at: Date.now(), ids: Object.keys(S.games) };
+  save();
+  if (!noHome) home();
+}
+
+// ---------------- lesson pool ----------------
+function lessonEvents(all) { return allEvents().filter(e => (all || e.cat !== 'other') && e.best); }
+function rankedCats() { return C.buildDNA(summaries()).ranked.filter(x => x.cat !== 'convert' && x.cat !== 'time').map(x => x.cat); }
+function unseenCount() { const seen = S.cards || {}; return lessonEvents(true).filter(e => !seen[e.id]).length; }
+
+// ---------------- home (Chess DNA + lesson + progress) ----------------
+function tcLine() {
+  const n = tcCounts().slow;
+  return `<p class="band tcline">${L(`Разбираю только рапид: ${n} ${C.plural(n, 'партия', 'партии', 'партий')}.`, `Rapid games only: ${n}.`)}${n < 25 ? ' ' + L('Это мало для надёжных выводов: нажми «+ старые партии» или сыграй ещё в рапид.', 'That is few for solid conclusions: load older games or play more rapid.') : ''}</p>`;
+}
+function home(note) {
+  if (!note && STFULL) note = L('Память браузера заполнена: часть старых партий не сохранилась. Освободи место или удали другого игрока.', 'Browser storage is full: some older games were not saved. Free up space or remove another player.');
+  if (!note && S.pending) note = L('Разбор партий прервался. Готовые партии сохранены: нажми «Обновить партии», чтобы доразобрать остальные.', 'The analysis was interrupted. Finished games are saved: press Refresh games to analyse the rest.');
+  refreshSummaries();
+  const sums = summaries();
+  const dna = C.buildDNA(sums);
+  const top = dna.ranked[0];
+  const evs = allEvents();
+  const why = whyList();
+  const pv = progressView(sums);
+  const T3 = topThree();
+  const doneToday = S.day && S.day.date === today() && S.day.finished;
+  const ph = dna.phases;
+  const phaseRate = p => ph[p][1] ? Math.round(ph[p][0] / ph[p][1]) : null;
+  const phaseLine = ['op', 'mid', 'end'].filter(p => ph[p][0] >= 30).map(p => {
+    const r = phaseRate(p); const nm = { op: L('в дебюте', 'in the opening'), mid: L('в середине партии', 'in the middlegame'), end: L('в эндшпиле', 'in the endgame') }[p];
+    return r ? L(`${nm} — 1 на ${r} ${C.plural(r, 'ход', 'хода', 'ходов')}`, `${nm} 1 per ${r} moves`) : L(`${nm} — нет`, `${nm} none`);
+  });
+  const cw = dna.byColor.w, cb = dna.byColor.b;
+  const pc = x => Math.round((x[1] / x[0]) * 100);
+  const nGames = Object.keys(S.games).length;
+  const unseen = unseenCount();
+  const pool = lessonEvents(true).length;
+
+  const inSet = new Set([...((S.day && S.day.ids) || []), ...((S.extra && S.extra.ids) || [])]);
+  const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => b.drop - a.drop)[0];
+  const ex = top && top.cat !== 'convert' && top.cat !== 'time' ? exampleOf(top.cat) : null;
+
+  const weakCard = (it, i) => {
+    const c = C.CATS[it.cat]; const e = it.cat === 'convert' || it.cat === 'time' ? null : exampleOf(it.cat);
+    return `<details class="weak"><summary><span class="num">${i + 2}</span><span><b>${esc(c.title)}</b><small>${evidence(it, dna)}</small></span></summary>
+      <p>${esc(c.what)}</p>${e ? exampleBlock(e) : ''}<p class="rule">${esc(c.rule)}</p></details>`;
+  };
+  const few = dna.items.filter(i => !i.enough && i.cat !== 'time' && i.k > 0).map(i => C.CATS[i.cat].short.toLowerCase());
+
+  shell(`
+  ${navHTML('coach')}
+  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div>
+    <div class="acts"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div></header>
+  ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
+  ${tcLine()}
+  <section class="band main">
+    <div class="card focus">
+      ${T3.length ? `<p class="kicker">${L('Ошибки, которые ты повторяешь', 'Mistakes you keep repeating')}</p>
+        <h2>${T3.length === 1 ? L('Твоя главная ошибка', 'Your main mistake') : L(`Твои ${T3.length} ошибки`, `Your ${T3.length} mistakes`)}</h2>
+        <ol class="top3">${T3.map(t => `<li>${esc(t.title)}<small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small></li>`).join('')}</ol>
+        <p class="muted small">${L(`Урок: ${Math.min(6, T3.length * 2)} позиций из твоих партий. Сначала смотришь, как ошибся, потом сам находишь ход лучше.`, `Lesson: ${Math.min(6, T3.length * 2)} positions from your games. First you watch the mistake, then you find a better move.`)}</p>`
+      : `<h2>${L('Повторяющейся ошибки пока не видно', 'No repeating mistake yet')}</h2><p class="big">${L('Уроки всё равно будут: из позиций, где ты ошибался.', 'You still get lessons from the positions where you went wrong.')}</p>`}
+      ${evs.length ? `<button class="btn big" id="go">${doneToday ? L('Урок пройден ✓ Повторить?', 'Lesson done ✓ Practise again?') : L('▶ Начать урок · 4 мин', '▶ Start the lesson · 4 min')}</button>` : `<p class="muted">${L('Позиций для урока пока нет: нужно больше партий.', 'No lesson positions yet: more games are needed.')}</p>`}
+      ${top ? `<details class="more"><summary>${L('Почему так и пример', 'Why, and an example')}</summary>
+        <p>${esc(C.CATS[top.cat].what)}</p><p class="ev">${evidence(top, dna)}</p>
+        ${ex ? exampleBlock(ex) : ''}${whyHTML(why)}</details>` : ''}
+    </div>
+  </section>
+  <section class="band"><div class="card daily">
+    <div class="dhead"><h2 class="h">${L('Новые задачи дня', 'New puzzles of the day')}</h2>${streakNow() ? `<span class="streak">${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</span>` : ''}</div>
+    <p class="muted small">${L('Темы = ходы, которые ты упускал в своих партиях', 'Themes = moves you missed in your own games')}:</p>
+    <p><b>${esc(dailyThemes().map(x => (THEME_NAME()[x.theme] || x.theme) + (x.n ? ` (${x.n})` : '')).join(' · '))}</b></p>
+    <div class="pzbar"><label for="pzr" class="muted small">${L('Рейтинг задач', 'Puzzle rating')}</label><select id="pzr">${['auto', 1200, 1400, 1600, 1800, 2000, 2200, 2400].map(v => `<option value="${v}" ${String(S.pzRating || 'auto') === String(v) ? 'selected' : ''}>${v === 'auto' ? L(`авто (~${pzTarget()})`, `auto (~${pzTarget()})`) : v}</option>`).join('')}</select></div>
+    <div class="row"><button class="btn" id="daily">${S.daily && S.daily.date === today() && S.daily.finished ? L('Ещё 5 задач', '5 more puzzles') : L('Решить 5 задач', 'Solve 5 puzzles')}</button></div>
+  </div></section>
+  <section class="band"><div class="card more">
+    <h2 class="h">${L('Ещё задачи', 'More puzzles')}</h2>
+    ${pool ? `<p class="muted small">${L(`Новых позиций из твоих партий: ${unseen} из ${pool}`, `New positions from your games: ${unseen} of ${pool}`)}</p>` : ''}
+    <div class="row">
+      ${pool ? `<button class="btn" id="more">${unseen ? L('Из моих партий', 'From my games') : L('Повторить трудные', 'Repeat the hard ones')}</button>` : ''}
+      <button class="btn ${unseen ? 'ghost' : ''}" id="older" ${nGames >= MAX_KEEP ? 'disabled' : ''}>${L(`+${MORE} старых партий`, `+${MORE} older games`)}</button>
+    </div>
+    <p class="muted small">${nGames >= MAX_KEEP ? L(`Достигнут предел: ${MAX_KEEP} партий на этом устройстве.`, `Limit reached: ${MAX_KEEP} games on this device.`) + ' ' : ''}<label class="link" for="pgn2">${L('Добавить PGN', 'Add a PGN file')}</label> <input type="file" id="pgn2" accept=".pgn,text/plain" hidden></p>
+  </div></section>
+  ${false && dna.ranked.length > 1 ? `<section class="band"><h2 class="h">${dna.ranked.length - 1 === 1 ? L('Ещё одна слабость', 'One more weakness') : L('Ещё слабости', 'More weaknesses')}</h2>${dna.ranked.slice(1, 3).map(weakCard).join('')}</section>` : ''}
+  <section class="band"><h2 class="h">${L('Твоя шахматная ДНК', 'Your chess DNA')}</h2>
+    <div class="facts">
+      <div class="fact"><b>${dna.record.w} · ${dna.record.d} · ${dna.record.l}</b><span>${L('победы · ничьи · поражения', 'wins · draws · losses')}</span></div>
+      ${cw[0] >= 5 && cb[0] >= 5 ? `<div class="fact"><b>${pc(cw)}% / ${pc(cb)}%</b><span>${L('очков белыми / чёрными', 'score with white / black')}</span></div>` : ''}
+      ${dna.normal[0] >= 50 && sums.some(s => s.opp.time) ? timeFact(dna) : ''}
+    </div>
+    ${phaseLine.length ? `<p>${L('Серьёзные ошибки', 'Serious mistakes')}: ${phaseLine.join(' · ')}</p>` : ''}
+    ${few.length ? `<p class="muted small">${L('Единичные случаи', 'One-offs')}: ${esc(few.join(', '))}.</p>` : ''}
+  </section>
+  <section class="band"><h2 class="h">${L('Прогресс', 'Progress')}</h2>${progressHTML(pv, dna)}</section>
+  <footer class="band foot"><details><summary>${L('Источники и данные', 'Credits and data')}</summary><p>${L('Оценки позиций', 'Position evaluations')}: <a href="https://stockfishchess.org" target="_blank" rel="noopener">Stockfish 18</a> (GPLv3), ${L('прямо в твоём браузере. Исходный код движка', 'right in your browser. Engine source code')}: <a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noopener">stockfish.js</a>. ${L('Фигуры', 'Pieces')}: Colin M.L. Burnett, CC BY-SA 3.0. ${L('Партии: публичный API Chess.com. Новые задачи: открытая база lichess.org (CC0). Дебюты: lichess-org/chess-openings (CC0). Данные хранятся только на этом устройстве.', 'Games: the public Chess.com API. New puzzles: the open lichess.org database (CC0). Openings: lichess-org/chess-openings (CC0). Your data stays on this device only.')} <button class="link" id="wipe">${L('Удалить мои данные', 'Delete my data')}</button></p></details></footer>`, () => home(note));
+
+  if ($('#go')) $('#go').onclick = () => lesson();
+  if ($('#more')) $('#more').onclick = () => extraLesson();
+  $('#pzr').onchange = ev => { S.pzRating = ev.target.value; if (S.daily) S.daily.finished = true; save(); };
+  $('#daily').onclick = () => dailyPuzzles(!!(S.daily && S.daily.date === today() && S.daily.finished));
+  $('#older').onclick = () => moreGames();
+  $('#pgn2').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(morePGN); };
+  navWire();
+  $('#upd').onclick = () => begin(S.user, { update: true });
+  $('#sw').onclick = () => { LS.set('coach:last', ''); startScreen(); };
+  $('#wipe').onclick = () => { if ($('#wipe').dataset.sure) { try { localStorage.removeItem(key(S.user)); localStorage.removeItem('coach:last'); } catch (e) {} S = null; startScreen(); } else { $('#wipe').dataset.sure = 1; $('#wipe').textContent = L('Точно удалить? Нажми ещё раз', 'Really delete? Click again'); } };
+}
+
+function evidence(it, dna) {
+  if (it.cat === 'convert') return L(`${it.k} из ${it.n} ${C.plural(it.n, 'партии', 'партий', 'партий')}, где у тебя был почти выигрыш, не закончились победой.`, `${it.k} of ${it.n} games where you were nearly winning did not end in a win.`);
+  if (it.cat === 'time') return L(`С малым временем на часах: ${Math.round(it.rate * 100)}% ходов были ошибками (${it.k} из ${it.n}). С нормальным временем: ${num(Math.round((dna.normal[1] / Math.max(1, dna.normal[0])) * 1000) / 10)}%.`,
+    `With little time on the clock: ${Math.round(it.rate * 100)}% of moves were mistakes (${it.k} of ${it.n}). With normal time: ${num(Math.round((dna.normal[1] / Math.max(1, dna.normal[0])) * 1000) / 10)}%.`);
+  return L(`Это случилось ${it.k} ${C.plural(it.k, 'раз', 'раза', 'раз')} в ${dna.games} ${C.plural(dna.games, 'партии', 'партиях', 'партиях')}: примерно ${num(it.per10)} на 10 партий.`,
+    `This happened ${it.k} ${it.k === 1 ? 'time' : 'times'} in ${dna.games} games: about ${num(it.per10)} per 10 games.`);
+}
+function timeFact(dna) {
+  const it = dna.items.find(i => i.cat === 'time'); if (!it || it.n < 10) return '';
+  return `<div class="fact"><b>${Math.round(it.rate * 100)}% / ${Math.round((dna.normal[1] / dna.normal[0]) * 100)}%</b><span>${L('ошибок в цейтноте / с нормальным временем', 'mistakes in time trouble / with normal time')}</span></div>`;
+}
+function exampleBlock(e) {
+  const hl = {}; if (e.played) { hl[e.played.slice(0, 2)] = 'from'; hl[e.played.slice(2, 4)] = 'bad'; }
+  return `<div class="ex">${boardHTML(e.fen, { small: true, flip: e.color === 'b', hl, arrows: C.story(e).arrows })}
+    <div><p class="exh">${L(`Пример: партия против ${esc(e.opponent)}, ${esc(fmtDate(e.date))}, ход ${e.moveNo}`, `Example: game vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}, move ${e.moveNo}`)}</p>${storyHTML(e, { noBoard: true })}
+    ${safeUrl(e.url) ? `<a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${L('Открыть партию на Chess.com', 'Open the game on Chess.com')}</a>` : ''}</div></div>`;
+}
+
+function progressHTML(pv, dna) {
+  const cats = (dna.ranked.length ? dna.ranked.map(r => r.cat) : ['hang', 'threat', 'missed']).slice(0, 4);
+  const label = { better: [L('Лучше', 'Better'), 'ok'], worse: [L('Внимание', 'Watch out'), 'bad'], same: [L('Пока не ясно', 'Too early to tell'), 'mid'], few: [L('Мало данных', 'Not enough data'), 'mid'] };
+  const per10 = (k, g) => g ? num(Math.round((k / g) * 100) / 10) : '–';
+  const rows = cats.map(c => {
+    const r = pv.cmp[c]; const [t, cls] = label[r.status];
+    const nums = c === 'convert' ? L(`${r.k1} из ${r.n1} → ${r.k2} из ${r.n2}`, `${r.k1} of ${r.n1} → ${r.k2} of ${r.n2}`) : L(`${per10(r.k1, r.g1)} → ${per10(r.k2, r.g2)} на 10 партий`, `${per10(r.k1, r.g1)} → ${per10(r.k2, r.g2)} per 10 games`);
+    return `<div class="prow"><span>${esc(C.CATS[c].short)}</span><span class="nums">${nums}</span><span class="chip ${cls}">${t}</span></div>`;
+  }).join('');
+  const lg = S.log || []; const solved = lg.reduce((a, x) => a + x.total, 0), first = lg.reduce((a, x) => a + x.first, 0);
+  const head = pv.mode === 'baseline'
+    ? `<p class="muted small">${L(`До тренировок → ${pv.n2} новых партий.`, `Before training → ${pv.n2} new games.`)}</p>`
+    : `<p class="muted small">${L('Старые → новые партии.', 'Older → newer games.')} ${L(`Сыграй 10 новых партий (сейчас ${pv.sinceBase || 0}) и нажми «Обновить партии».`, `Play 10 new games (now ${pv.sinceBase || 0}) and tap Refresh games.`)}</p>`;
+  return head + `<div class="prog">${rows}</div>` +
+    `<p class="muted small">${L('«Лучше» и «Внимание» — только если разница не случайна.', '"Better" and "Watch out" show only when the change is not chance.')}</p>` +
+    (solved ? `<p>${L(`Уроки: решено ${solved} ${C.plural(solved, 'позиция', 'позиции', 'позиций')}, с первой попытки ${Math.round(first / solved * 100)}%.`, `Lessons: ${solved} ${solved === 1 ? 'position' : 'positions'} solved, ${Math.round(first / solved * 100)}% on the first try.`)}</p>` : '');
+}
+
+// ---------------- lessons ----------------
+const BOX_DAYS = [0, 1, 3, 7, 21];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const safeUrl = u => (/^https:\/\/(www\.)?(chess\.com|lichess\.org)\//i.test(u || '') ? u : '');
+const sess = () => (S.mode === 'extra' && S.extra ? S.extra : S.mode === 'daily' && S.daily ? S.daily : S.day);
+const TIER = () => ({ easy: L('Лёгкая', 'Easy'), medium: L('Средняя', 'Medium'), hard: L('Сложная', 'Hard'), multi: L('Несколько ходов', 'Multi-move') });
+// the position before the opponent's last move (to tell a recapture from really winning material)
+const PREVFEN = new Map(); const GAMEFENS = new Map(); // parsed once per game
+function prevFenOf(e) {
+  if (!e.prev || !e.gameId) return null;
+  const k = e.gameId + '#' + e.i;
+  if (PREVFEN.has(k)) return PREVFEN.get(k);
+  let f = null;
+  const rec = S.games[e.gameId];
+  if (rec && rec.pgn) {
+    if (!GAMEFENS.has(e.gameId)) { const p = C.parseGame({ pgn: rec.pgn, url: rec.url, time_class: rec.tc, end_time: rec.end / 1000 }, S.user); GAMEFENS.set(e.gameId, p ? p.fens : []); }
+    f = GAMEFENS.get(e.gameId)[e.i - 1] || null;
+  }
+  PREVFEN.set(k, f);
+  return f;
+}
+function info(e) { if (!e._pi) e._pi = C.puzzleInfo(e.fen, e.pv && e.pv.length ? e.pv : [e.best], e.myMate, prevFenOf(e), e.prev); return e._pi; }
+function multiSteps(e) { const n = Math.ceil(((info(e).lineLen) || 1) / 2); return Math.max(2, Math.min(3, n)); }
+const catOf = e => (e.cat === 'other' ? 'other' : e.cat);
+
+// The daily set, ordered by difficulty: 3 easy positions of your most common mistake,
+// 2 medium/hard ones of other kinds, then 1 multi-move puzzle from your hardest common mistake.
+// Positions due for review (spaced repetition) take the place of easy ones.
+// The player's 3 most repeated mistakes that have positions to train on. A proven personal reason goes first.
+const SHORT = { hang: ['Оставляешь фигуры под боем', 'You leave pieces hanging'], tactic: ['Пропускаешь удар соперника', 'You walk into tactics'], threat: ['Не видишь угрозу', 'You miss threats'], missed: ['Упускаешь выигрыш', 'You miss wins'], king: ['Не видишь мат', 'You miss mates'] };
+function topThree() {
+  const evs = lessonEvents(true), out = [];
+  const add = (key, title, pred, rule) => { if (out.length >= 3 || out.some(o => o.key === key)) return; const n = evs.filter(pred).length; if (n >= 2) out.push({ key, title, n, pred, rule }); };
+  const w = whyList().find(w => w.tier !== 'hint' && WHY_HIT[w.id]);
+  if (w) add('w:' + w.id, w.title, WHY_HIT[w.id], w.rule);
+  for (const r of C.buildDNA(summaries()).ranked) if (SHORT[r.cat]) add('c:' + r.cat, L(...SHORT[r.cat]), e => e.cat === r.cat, C.CATS[r.cat].rule);
+  const cnt = {}; for (const e of evs) if (SHORT[e.cat]) cnt[e.cat] = (cnt[e.cat] || 0) + 1;
+  for (const [c] of Object.entries(cnt).sort((a, b) => b[1] - a[1])) add('c:' + c, L(...SHORT[c]), e => e.cat === c, C.CATS[c].rule);
+  const h = whyList().find(w => w.tier === 'hint' && WHY_HIT[w.id]);
+  if (h) add('w:' + h.id, h.title, WHY_HIT[h.id], h.rule);
+  return out.sort((a, b) => b.n - a.n);
+}
+function pickSet(evs, exclude) {
+  const t = today();
+  const byId = Object.fromEntries(evs.map(e => [e.id, e]));
+  const T = topThree();
+  const tag = e => { const x = T.find(x => x.pred(e)); return x ? x.title : ''; };
+  const seen = id => !!S.cards[id] || exclude.has(id);
+  const ids = [], meta = {};
+  const add = e => { if (!e || ids.includes(e.id)) return false; ids.push(e.id); meta[e.id] = { tier: info(e).tier, w: tag(e) }; return true; };
+  // reviews first (max 2): spaced repetition of positions you got wrong
+  const due = Object.entries(S.cards).filter(([id, c]) => byId[id] && c.due <= t && !exclude.has(id)).sort((a, b) => a[1].due < b[1].due ? -1 : 1).slice(0, 2);
+  for (const [id] of due) add(byId[id]);
+  // 2 positions for each of the 3 mistakes, interleaved (A B C A B C): mixing kinds teaches to tell them apart
+  const pools = T.map(x => evs.filter(e => x.pred(e) && !seen(e.id)).sort((a, b) => info(a).score - info(b).score || b.date - a.date));
+  for (let round = 0; round < 2; round++) pools.forEach(p => add(p.find(e => !ids.includes(e.id))));
+  for (const e of evs.filter(e => !seen(e.id)).sort((a, b) => info(a).score - info(b).score)) { if (ids.length >= 6) break; add(e); }
+  if (ids.length < 4) for (const [id] of Object.entries(S.cards).filter(([id]) => byId[id]).sort((a, b) => a[1].box - b[1].box)) { if (ids.length >= 4) break; add(byId[id]); }
+  return { ids, meta };
+}
+function buildDay() {
+  const t = today();
+  if (S.day && S.day.date === t && S.day.ids.length && S.day.meta) return S.day;
+  const { ids, meta } = pickSet(lessonEvents(true), new Set());
+  S.day = { date: t, ids, meta, idx: 0, first: 0, finished: false };
+  save();
+  return S.day;
+}
+function buildExtra() {
+  const exclude = new Set([...(S.day && S.day.date === today() ? S.day.ids : []), ...(S.extra ? S.extra.ids : [])]);
+  let { ids, meta } = pickSet(lessonEvents(true), exclude);
+  if (ids.length < 4) ({ ids, meta } = pickSet(lessonEvents(true), new Set()));
+  S.extra = { date: today(), ids, meta, idx: 0, first: 0, finished: false, extra: true };
+  S.mode = 'extra';
+  save();
+}
+function lesson() {
+  S.mode = 'day';
+  const day = buildDay();
+  if (day.finished || day.idx >= day.ids.length) { day.idx = 0; day.first = 0; day.finished = false; }
+  card();
+}
+function extraLesson() {
+  buildExtra();
+  if (!S.extra.ids.length) return home(L('Позиций для задач пока нет: разбери ещё партии.', 'No positions for puzzles yet: analyse more games.'));
+  card();
+}
+
+// ---------------- one position from your own games ----------------
+function card() {
+  const day = sess();
+  const evs = Object.fromEntries(allEvents().map(e => [e.id, e]));
+  const e = evs[day.ids[day.idx]];
+  if (!e) { day.idx++; return day.idx < day.ids.length ? card() : finish(); }
+  const m = (day.meta && day.meta[e.id]) || { tier: info(e).tier };
+  const review = S.cards[e.id] && S.cards[e.id].last && S.cards[e.id].last < today();
+  // 1) WATCH: the board replays your mistake by itself (skipped for reviews: then you recall it yourself)
+  day.seen = day.seen || {};
+  if (!day.seen[e.id] && !review) return seeStep(e, day, m);
+  const twoStep = false;
+  const top = topThree().find(x => x.pred(e));
+  const myRule = ruleFor(e) || (top && top.rule);
+  const cat = C.CATS[e.cat] || { title: L('Найди лучший ход', 'Find the best move'), rule: '' };
+  const rec = S.games[e.gameId];
+  const evA = rec && rec.ev && rec.ev[e.i + 1];
+  const steps = m.tier === 'multi' ? (m.steps || 2) : 1;
+  runPuzzle({
+    key: e.id, fen: e.fen, flip: e.color === 'b', prev: e.prev, fallbackBest: e.best, steps, total: day.ids.length, idx: day.idx,
+    pills: `<span class="pill">${esc(m.w || cat.title)}</span>${review ? `<span class="pill soft">${L('Повторение', 'Review')}</span>` : ''}`,
+    sub: review ? L('Эту позицию ты уже видел. Вспомни правильный ход.', 'You have seen this one. Recall the right move.') : L('Твоя позиция из партии. В партии ты ошибся здесь.', 'Your position. In the game you went wrong here.'),
+    compact: true,
+    threatSq: e.cat === 'threat' && e.threatened.length ? e.threatened[0].slice(1) : null,
+    whyCtx: { playedSan: e.playedSan, wpPlayed: evA ? C.wpFor(evA, e.color) : null, evPlayed: evA || null, color: e.color, theirMate: e.theirMate || 0, lostMat: e.lostMat || 0, lostPiece: e.lostPiece || null, prev: e.prev, prevFen: prevFenOf(e) },
+    title: L('Найди ход лучше', 'Find a better move'),
+    extraHtml: () => {
+      const f = C.explain(e, { noBest: true });
+      const w = twoStep ? [] : C.explainWhy(e);
+      // pawn endings get their own rule
+      const pawnEnding = !/[nbrqNBRQ]/.test(e.fen.split(' ')[0]);
+      const rule = myRule ? myRule : pawnEnding ? L('В пешечном эндшпиле король — боевая фигура: веди его к пешкам и считай ходы, прежде чем двигать пешку.', 'In pawn endings the king is a fighting piece: walk it toward the pawns, and count moves before you push.') : cat.rule;
+      return storyHTML(e);
+    },
+    rule: () => {
+      const pawnEnding = !/[nbrqNBRQ]/.test(e.fen.split(' ')[0]);
+      return myRule || (pawnEnding ? L('В пешечном эндшпиле король — боевая фигура: веди его к пешкам и считай ходы.', 'In pawn endings the king is a fighting piece: walk it to the pawns and count moves.') : cat.rule);
+    },
+    onDone: (ok, first) => {
+      const c = S.cards[e.id] || { box: 0, n: 0, ok: 0 };
+      if (first) day.first++;
+      // a second try on the same day is practice: it must not move the review schedule
+      if (c.last === today()) { save(); return L('Повтор для практики.', 'Practice run.'); }
+      c.n++; if (ok) c.ok++;
+      c.box = first ? Math.min(4, c.box + 1) : ok ? Math.max(1, c.box) : 1;
+      c.due = addDays(today(), BOX_DAYS[c.box]); c.last = today(); S.cards[e.id] = c;
+      save();
+      const d = BOX_DAYS[c.box], dd = L(`через ${d} ${C.plural(d, 'день', 'дня', 'дней')}`, `in ${d} ${d === 1 ? 'day' : 'days'}`);
+      return first ? L(`Вернётся ${dd}.`, `Comes back ${dd}.`)
+        : L(`Вернётся ${dd}.`, `Comes back ${dd}.`);
+    },
+    nextLabel: day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить урок', 'Finish the lesson'),
+    onNext: () => { day.idx++; save(); day.idx < day.ids.length ? card() : finish(); },
+  });
+}
+
+// WATCH step, paced by the learner (segmenting + signalling, Mayer): 4 short screens, one idea each.
+// 1 where we are · 2 what you played · 3 what it cost (or what you missed) · 4 why you missed it
+function seeStep(e, day, m) {
+  const token = {};
+  const alive = () => token === cardToken && $('#see');
+  const flip = e.color === 'b', me = e.color;
+  const lossy = !!(e.replyUci && (e.lostMat >= 2 || e.theirMate > 0));
+  const rec = S.games[e.gameId];
+  const wpBefore = rec && rec.ev && rec.ev[e.i] ? C.wpFor(rec.ev[e.i], me) : null;
+  const evB = rec && rec.ev ? rec.ev[e.i] : null, evA = rec && rec.ev ? rec.ev[e.i + 1] : null;
+  const sideRu = me === 'w' ? 'белыми' : 'чёрными', sideEn = me === 'w' ? 'White' : 'Black';
+  const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9 };
+  const fenAfter = (fen, mv) => { const c = new Chess(fen); let r = null; try { r = typeof mv === 'string' && /^[a-h][1-8][a-h][1-8]/.test(mv) ? c.move({ from: mv.slice(0, 2), to: mv.slice(2, 4), promotion: mv[4] || 'q' }) : c.move(mv); } catch (err) {} return { fen: c.fen(), mv: r }; };
+  const fen1 = fenAfter(e.fen, e.played).fen;
+  // the punishing line, up to the moment the material is gone
+  const line = []; { let f = fen1; for (const san of (e.replyLine && e.replyLine.length ? e.replyLine : (e.reply ? [e.reply] : [])).slice(0, 5)) { const r = fenAfter(f, san); if (!r.mv) break; line.push({ fen0: f, fen: r.fen, mv: r.mv }); f = r.fen; } }
+  const pieceIcon = (t, c) => `<span class="pc ${c}${t} lossic"></span>`;
+  const sideOf = mv => (mv.color === me ? L('ты', 'you') : L('соперник', 'opponent'));
+  let step = 0;
+  const steps = [
+    { h: L('Где мы', 'Where we are'), run: async () => {
+      const hl = e.prev ? { [e.prev.slice(0, 2)]: 'last', [e.prev.slice(2, 4)]: 'last' } : {};
+      draw(e.fen, { hl }); setBar(evB, flip);
+      return `<p class="big">${L(`Ты — <b>${sideRu}</b>, ход ${e.moveNo}`, `You are <b>${sideEn}</b>, move ${e.moveNo}`)}${e.prevSan ? L(`. Соперник сыграл <b>${esc(SN(e.prevSan))}</b>.`, `. Opponent played <b>${esc(e.prevSan)}</b>.`) : '.'}</p>
+        ${wpBefore != null ? `<p class="state s${wpBefore >= 62 ? 'up' : wpBefore >= 38 ? 'eq' : 'down'}">${fmtEval(evB, me)} · ${esc(chanceWord(wpBefore))}</p>` : ''}
+        <p class="muted small">vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}</p>`;
+    } },
+    { h: L('Что ты сыграл', 'What you played'), run: async () => {
+      draw(e.fen, {}); await sleep(400); if (!alive()) return;
+      await slideMove(e.played, $('#bd'), 1100); if (!alive()) return;
+      draw(fen1, { hl: { [e.played.slice(0, 2)]: 'from', [e.played.slice(2, 4)]: 'bad' }, arrows: [{ uci: e.played, c: 'bad' }] }); setBar(evA, flip);
+      return `<p class="big"><span class="tdot bad"></span>${L('Ты сыграл', 'You played')} <b>${esc(SN(e.playedSan))}</b>${e.think != null ? ` <span class="muted small">(${fmtSec(e.think)} ${L('сек', 's')})</span>` : ''}</p>
+        ${evB && evA ? `<p>${fmtEval(evB, me)} → <b class="${C.wpFor(evA, me) < C.wpFor(evB, me) - 5 ? 'neg' : ''}">${fmtEval(evA, me)}</b></p>` : ''}
+        <p class="muted">${lossy ? L('Что ответит соперник?', 'What does the opponent reply?') : L('Было намного сильнее.', 'There was much stronger.')}</p>`;
+    } },
+    { h: lossy ? L('Что ответил соперник', 'How the opponent punished it') : L('Что ты упустил', 'What you missed'), run: async () => {
+      if (!lossy) {
+        draw(e.fen, { arrows: [{ uci: e.played, c: 'bad' }] });
+        const g = e.myMate > 0 ? L(`мат за ${e.myMate} ${C.plural(e.myMate, 'ход', 'хода', 'ходов')}`, `mate in ${e.myMate}`) : e.bestGain >= 1 ? gainRu(e.bestGain) : L('большой перевес', 'a big advantage');
+        return `<p class="losscard up">${L('Был ход, который давал', 'A move here gave you')} <b>${esc(g)}</b>. ${L('Найдёшь его сам.', 'You will find it.')}</p>`;
+      }
+      draw(fen1, { hl: { [e.played.slice(2, 4)]: 'bad' } });
+      const cap = [];
+      const box = () => `<ol class="seq">${cap.join('')}</ol>`;
+      $('#txt').innerHTML = box();
+      for (const x of line) {
+        await sleep(700); if (!alive()) return;
+        await slideMove(x.mv.from + x.mv.to, $('#bd'), 1100); if (!alive()) return;
+        const lost = x.mv.captured && x.mv.color !== me ? x.mv.captured : null;
+        draw(x.fen, { hl: { [x.mv.from]: 'last', [x.mv.to]: lost ? 'bad' : 'last' } });
+        cap.push(`<li class="${x.mv.color === me ? 'me' : 'opp'}"><b>${esc(sideOf(x.mv))}:</b> ${esc(SN(x.mv.san))}${lost ? ` — <b class="neg">${L('теряешь', 'you lose')} ${esc(C.NAME_ACC ? C.NAME_ACC[lost] : lost)}</b>` : ''}</li>`);
+        $('#txt').innerHTML = box();
+        await sleep(500);
+      }
+      const lostT = e.theirMate > 0 ? null : (e.lostPiece || line.map(x => x.mv.color !== me && x.mv.captured).filter(Boolean).sort((a, b) => VAL[b] - VAL[a])[0]);
+      const card = e.theirMate > 0 ? `<p class="losscard down">${L(`Итог: тебе ставят мат за ${e.theirMate} ${C.plural(e.theirMate, 'ход', 'хода', 'ходов')}. Партия проиграна.`, `Result: you get mated in ${e.theirMate}.`)}</p>`
+        : `<p class="losscard down">${lostT ? pieceIcon(lostT, me) : ''}${L('Итог: ты потерял', 'Result: you lost')} <b>${lostT ? esc(C.NAME_ACC ? C.NAME_ACC[lostT] : lostT) : L('материал', 'material')}</b></p>`;
+      return box() + card;
+    } },
+    { h: L('Почему так вышло', 'Why it happened'), run: async () => {
+      draw(e.fen, { arrows: C.story(e).arrows.filter(a => a.c !== 'best') }); setBar(evB, flip);
+      const w = C.explainWhy(e, { noPunish: true });
+      const top = topThree().find(x => x.pred(e));
+      return `${w.length ? `<ul class="whyl">${w.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : `<p>${lossy ? L('Ты не проверил, какие шахи и взятия будут у соперника после твоего хода.', 'You did not check the opponent\'s checks and captures after your move.') : L('Ты не поискал сильнейший ход: шахи, взятия, угрозы.', 'You did not look for the strongest move: checks, captures, threats.')}</p>`}
+        ${top ? `<p class="muted small">${L('Это твоя повторяющаяся ошибка', 'This is your repeating mistake')}: <b>${esc(top.title)}</b> (${top.n} ${L('раз', 'times')})</p>` : ''}`;
+    } },
+  ];
+  function draw(fen, o) { paintBoard($('#bd'), fen, { flip, hl: o.hl, arrows: o.arrows }); }
+  const gameLine = () => [e.played, ...line.map(x => x.mv.from + x.mv.to + (x.mv.promotion || ''))];
+  function explore() {
+    if (XP) { xpClose(); $('#xpb').textContent = '🔍'; return show(step); }
+    xpOpen({ fen: e.fen, flip, me, lastMove: e.prev, line: gameLine(), at: step >= 2 ? gameLine().length : step >= 1 ? 1 : 0 });
+    $('#xpb').textContent = '✕';
+  }
+  async function show(k) {
+    if (XP) { xpClose(); if ($('#xpb')) $('#xpb').textContent = '🔍'; }
+    step = k; const t = {};
+    $('#sh').textContent = `${k + 1}/${steps.length} · ${steps[k].h}`;
+    $('#txt').innerHTML = ''; $('#nx').disabled = true; $('#pv').disabled = k === 0;
+    const html = await steps[k].run(); if (!alive() || step !== k) return;
+    $('#txt').innerHTML = html; $('#nx').disabled = false;
+    $('#nx').textContent = k === steps.length - 1 ? L('Теперь найди ход лучше →', 'Now find a better move →') : L('Дальше →', 'Next →');
+    $('#nx').focus({ preventScroll: true });
+  }
+  shell(`<header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
+    <div class="dots">${Array.from({ length: day.ids.length }, (_, i) => `<span class="${i < day.idx ? 'on' : i === day.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
+  <section class="band lesson" id="see">
+    <div class="lesson-head">${m.w ? `<span class="pill">${esc(m.w)}</span>` : ''}</div>
+    <h2 id="sh"></h2>
+    <div class="play"><div class="pcol"><div class="bwrap">${EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
+      <div class="side"><div id="txt" class="seetxt" aria-live="polite"></div>
+        <div class="row"><button class="btn ghost" id="pv">← ${L('Назад', 'Back')}</button><button class="btn ghost" id="again" title="${L('Показать ещё раз', 'Show again')}">↺</button><button class="btn ghost" id="xpb" title="${L('Разобрать самому', 'Explore yourself')}">🔍</button><button class="btn big" id="nx">${L('Дальше →', 'Next →')}</button></div></div></div>
+  </section>`, null);
+  cardToken = token;
+  $('#back').onclick = () => home();
+  $('#pv').onclick = () => step > 0 && show(step - 1);
+  $('#again').onclick = () => show(step);
+  $('#xpb').onclick = explore;
+  $('#nx').onclick = () => { if (step < steps.length - 1) show(step + 1); else { day.seen[e.id] = 1; save(); card(); } };
+  show(0);
+}
+const chanceWord = wp => wp >= 85 ? L('ты выигрываешь', 'you are winning') : wp >= 62 ? L('у тебя лучше', 'you are better') : wp >= 38 ? L('примерно равно', 'about equal') : wp >= 15 ? L('у тебя хуже', 'you are worse') : L('ты проигрываешь', 'you are losing');
+const gainRu = n => n >= 8 ? L('выигрыш ферзя', 'winning a queen') : n >= 5 ? L('выигрыш ладьи', 'winning a rook') : n >= 3 ? L('выигрыш фигуры', 'winning a piece') : n === 2 ? L('выигрыш двух пешек', 'winning two pawns') : L('выигрыш пешки', 'winning a pawn');
+const fmtSec = x => (Math.round(x * 10) / 10).toString().replace('.', LANG === 'en' ? '.' : ',');
+
+function oppEyes(e, day) {
+  let fenA;
+  try { const c = new Chess(e.fen); c.move({ from: e.played.slice(0, 2), to: e.played.slice(2, 4), promotion: e.played[4] || 'q' }); fenA = c.fen(); }
+  catch (err) { day.pre[e.id] = 1; return card(); }
+  const t = e.think != null ? L(` за ${String(e.think).replace('.', ',')} сек`, ` in ${e.think} s`) : '';
+  runPuzzle({
+    key: e.id + '#opp', fen: fenA, flip: e.color === 'b', prev: e.played, fallbackBest: e.replyUci, steps: 1, total: day.ids.length, idx: day.idx,
+    title: L('Шаг 1. Посмотри глазами соперника', 'Step 1. See it through your opponent\'s eyes'),
+    pills: `<span class="pill">${L('Твоя ошибка из партии', 'Your own mistake')}</span>`,
+    sub: L(`vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}, ход ${e.moveNo}. Ты сыграл <b>${esc(e.playedSan)}</b>${t}. Теперь ход соперника: <b>найди, как он тебя наказывает</b>.`,
+           `vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}, move ${e.moveNo}. You played <b>${esc(e.playedSan)}</b>${t}. Now it is your opponent's move: <b>find how they punish it</b>.`),
+    whyCtx: { oppView: true }, oppView: true,
+    extraHtml: () => {
+      return storyHTML(e, { noBoard: true, skip: ['best'] })
+        + `<p class="muted">${L('Этот ход ты не увидел в партии. Теперь вернёмся на ход назад и найдём, что надо было сыграть.', 'You did not see this move in the game. Now go one move back and find what you should have played.')}</p>`;
+    },
+    onDone: () => '',
+    nextLabel: L('Шаг 2 →', 'Step 2 →'),
+    onNext: () => { day.pre[e.id] = 1; save(); card(); },
+  });
+}
+
+// ---------------- the puzzle player (own positions and new puzzles) ----------------
+let cardToken = null;
+// Slide a piece from one square to another on the board inside `root`, then resolve.
+const reduceMotion = () => window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+function slideMove(uci, root, ms) {
+  ms = ms == null ? 170 : ms;
+  const box = (root || document).querySelector('.board');
+  if (!box || reduceMotion()) return Promise.resolve();
+  const a = box.querySelector(`[data-sq="${uci.slice(0, 2)}"]`), b = box.querySelector(`[data-sq="${uci.slice(2, 4)}"]`);
+  const pc = a && a.querySelector('.pc');
+  if (!pc || !b) return Promise.resolve();
+  const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+  // keep .pc absolutely positioned (making it 'relative' collapsed it to 0×0: the piece vanished mid-move)
+  a.style.zIndex = 6; pc.style.transition = `transform ${ms}ms cubic-bezier(.3,.7,.4,1)`;
+  void pc.offsetWidth;
+  pc.style.transform = `translate(${rb.left - ra.left}px,${rb.top - ra.top}px)`;
+  return new Promise(r => setTimeout(() => {
+    // land the piece in its new square, so the next redraw has nothing to flash
+    pc.style.transition = 'none'; pc.style.transform = ''; a.style.zIndex = '';
+    const old = b.querySelector('.pc'); if (old) old.remove();
+    b.appendChild(pc); r();
+  }, ms));
+}
+// Redraw a board in place: only squares that changed are touched (no flicker between moves).
+function paintBoard(el, fen, o) {
+  const cur = el.querySelector('.board');
+  if (!cur || cur.dataset.flip !== String(!!o.flip)) { el.innerHTML = boardHTML(fen, o); return; }
+  const tmp = document.createElement('div'); tmp.innerHTML = boardHTML(fen, o);
+  const nb = tmp.firstElementChild;
+  const olds = cur.querySelectorAll('.sq'), news = nb.querySelectorAll('.sq');
+  for (let k = 0; k < news.length; k++) {
+    const a = olds[k], b = news[k];
+    if (a.className !== b.className) a.className = b.className;
+    a.setAttribute('aria-label', b.getAttribute('aria-label'));
+    const pa = a.querySelector('.pc'), pb = b.querySelector('.pc');
+    if (pa && pb && pa.className === pb.className) { pa.removeAttribute('style'); continue; }
+    if (pa) pa.remove();
+    if (pb) a.appendChild(pb);
+  }
+  const oa = cur.querySelector('svg.arrows'), na = nb.querySelector('svg.arrows');
+  if (oa) oa.remove(); if (na) cur.appendChild(na);
+}
+async function runPuzzle(P) {
+  const token = {};
+  const st = { fen: P.fen, last: P.prev, step: 0, tries: 0, hint: false, firstOk: true, sel: null, busy: true, done: false, played: [], lines0: null, best: null, bestWp: null, pv: null, oppSan: null };
+  const alive = () => token === cardToken && $('#msg');
+  shell(`
+  <header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
+    <div class="dots" aria-label="${L(`Позиция ${P.idx + 1} из ${P.total}`, `Position ${P.idx + 1} of ${P.total}`)}">${Array.from({ length: P.total }, (_, i) => `<span class="${i < P.idx ? 'on' : i === P.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
+  <section class="band lesson">
+    <div class="lesson-head">${P.pills}</div>
+    <h2>${P.title || `${P.flip ? L('Чёрные', 'Black') : L('Белые', 'White')}: ${P.steps > 1 ? L(`${P.steps} лучших хода подряд`, `best ${P.steps} moves in a row`) : L('найди лучший ход', 'find the best move')}`}</h2>
+    <p class="muted">${P.sub}</p>
+    <div class="play"><div class="pcol"><div class="bwrap">${EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
+      <div class="side"><div id="msg" class="msg" role="status" aria-live="polite">${L('Проверяю позицию…', 'Checking the position…')}</div>
+        ${P.steps > 1 ? `<div class="stepbar" id="stepbar">${Array.from({ length: P.steps }, (_, i) => `<span class="${i === 0 ? 'cur' : ''}"></span>`).join('')}</div>` : ''}
+        <div class="row"><button class="btn ghost" id="hint" disabled>${L('Подсказка', 'Hint')}</button><button class="btn ghost" id="show" disabled>${L('Показать ответ', 'Show answer')}</button></div>
+        <div id="after"></div></div></div>
+  </section>`, null); // a language switch must not restart the puzzle; the next card uses the new language
+  cardToken = token;
+  // switching language mid-puzzle relabels the buttons; the texts of this card follow on the next one
+  rerender = () => { if ($('#back')) $('#back').textContent = '← ' + L('Назад', 'Back'); if ($('#hint')) $('#hint').textContent = L('Подсказка', 'Hint'); if ($('#show')) $('#show').textContent = L('Показать ответ', 'Show answer'); };
+  $('#back').onclick = () => (P.onBack ? P.onBack() : home());
+  const hlLast = () => (st.last ? { [st.last.slice(0, 2)]: 'last', [st.last.slice(2, 4)]: 'last' } : {});
+  const draw = extra => {
+    if (!$('#bd')) return;
+    const ch = new Chess(st.fen); const hl = { ...hlLast(), ...(extra || {}) };
+    if (st.sel) { hl[st.sel] = 'sel'; for (const mv of ch.moves({ square: st.sel, verbose: true })) hl[mv.to] = (hl[mv.to] ? hl[mv.to] + ' ' : '') + (mv.captured ? 'cap' : 'dot'); }
+    paintBoard($('#bd'), st.fen, { flip: P.flip, hl });
+  };
+  const say = (html, cls) => { const m = $('#msg'); if (!m) return; m.className = 'msg ' + (cls || ''); m.innerHTML = html; };
+  const buttons = on => { if ($('#hint')) { $('#hint').disabled = !on; $('#show').disabled = !on; } };
+  const stepbar = () => { const b = $('#stepbar'); if (b) [...b.children].forEach((s, i) => { s.className = i < st.step ? 'on' : i === st.step ? 'cur' : ''; }); };
+  const slide = uci => slideMove(uci, $('#bd'));
+  const apply = uci => { const ch = new Chess(st.fen); const mv = ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' }); st.fen = ch.fen(); st.last = uci; st.played.push(uci); return mv; };
+  draw();
+  // always talk to the live engine (a crashed one is replaced by getEngine)
+  const eng = { get ready() { return getEngine().ready; }, analyse: (f, o) => getEngine().analyse(f, o) };
+
+  async function startStep() {
+    st.busy = true; buttons(false); st.tries = 0; st.hintStage = 0; st.hintHl = null;
+    try {
+      await eng.ready;
+      const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
+      if (P.solution) { st.best = P.solution[st.step * 2]; }
+      else if (st.step > 0 && onPv) { st.best = st.pv[st.played.length]; }
+      else {
+        const r = await eng.analyse(st.fen, { nodes: 200000, multipv: st.step === 0 ? 2 : 1, token, newgame: st.step === 0 });
+        const L0 = r.lines[0];
+        if (st.step === 0) st.lines0 = r.lines;
+        st.best = (L0 && L0.pv[0]) || (st.step === 0 ? P.fallbackBest : null);
+        st.pv = L0 ? st.played.concat(L0.pv) : null;
+        st.bestWp = L0 ? wpOf(L0) : null;
+        if (st.step === 0 && L0) { st.bar0 = whiteScore(st.fen, L0); setBar(st.bar0, P.flip); }
+      }
+    } catch (err) { st.best = st.best || P.fallbackBest; }
+    if (!alive()) return;
+    if (!st.best) return finish();
+    st.busy = false; buttons(true); stepbar(); draw();
+    say(st.step === 0 ? L('Нажми или перетащи фигуру.', 'Tap or drag a piece.')
+      : L(`Соперник: <b>${esc(st.oppSan || '')}</b>. Твой ход ${st.step + 1}/${P.steps}.`, `Opponent: <b>${esc(st.oppSan || '')}</b>. Your move ${st.step + 1}/${P.steps}.`), st.step ? 'ok' : '');
+  }
+  async function opponentReply() {
+    let rep = null;
+    const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
+    if (P.solution) rep = P.solution[st.step * 2 - 1];
+    else if (onPv) rep = st.pv[st.played.length];
+    else { try { const r = await eng.analyse(st.fen, { nodes: 120000, multipv: 1, token }); rep = r.lines[0] && r.lines[0].pv[0]; } catch (err) {} }
+    if (!rep || !alive()) return false;
+    await sleep(250);
+    if (!alive()) return false;
+    await slide(rep);
+    if (!alive()) return false;
+    let mv; try { mv = apply(rep); } catch (e) { return false; }
+    draw(); st.oppSan = mv.san;
+    return true;
+  }
+  async function accept(uci, slid) {
+    st.busy = true;
+    if (!slid) { await slide(uci); if (!alive()) return; }
+    let mv; try { mv = apply(uci); } catch (e) { return finish(); }
+    st.sel = null; draw();
+    st.step++; stepbar();
+    const ch = new Chess(st.fen);
+    const solEnd = P.solution && st.step * 2 - 1 >= P.solution.length;
+    if (st.step >= P.steps || ch.isGameOver() || solEnd) return finish();
+    st.busy = true; buttons(false);
+    const ok = await opponentReply();
+    if (!alive()) return;
+    if (!ok || new Chess(st.fen).isGameOver()) return finish();
+    return startStep();
+  }
+  async function showRefutation(uci, pv, mate, slid, sAfter) {
+    const V = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+    const LOSS = { p: L('пешку', 'a pawn'), n: L('коня', 'a knight'), b: L('слона', 'a bishop'), r: L('ладью', 'a rook'), q: L('ферзя', 'the queen') };
+    st.busy = true; buttons(false);
+    const f0 = st.fen, last0 = st.last;
+    const ch = new Chess(f0); const me = ch.turn();
+    if (!slid) { await slide(uci); if (!alive()) return false; }
+    let mv; try { mv = ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' }); } catch (err) { mv = null; }
+    if (!mv) { st.busy = false; return true; }
+    paintBoard($('#bd'), ch.fen(), { flip: P.flip, hl: { [mv.from]: 'from', [mv.to]: 'bad' } }); setBar(sAfter, P.flip);
+    let bal = mv.captured ? V[mv.captured] : 0, worst = null;
+    const items = [`<li class="me"><b>${L('ты', 'you')}:</b> ${esc(SN(mv.san))}</li>`];
+    const show = tail => say(`<b>${L('Смотри, что будет дальше:', 'Watch what happens next:')}</b><ol class="seq">${items.join('')}</ol>${tail || ''}`, 'bad');
+    show();
+    for (const u of pv) {
+      if (worst && !ch.get(u.slice(2, 4))) break; // the loss is shown; stop unless the next move is a recapture
+      await sleep(800); if (!alive()) return false;
+      await slideMove(u, $('#bd'), 700); if (!alive()) return false;
+      let m; try { m = ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); } catch (err) { break; }
+      if (!m) break;
+      let lost = '';
+      if (m.captured) { if (m.color === me) bal += V[m.captured]; else { bal -= V[m.captured]; if (!worst || V[m.captured] > V[worst]) worst = m.captured; lost = ` — <b class="neg">${L('теряешь', 'you lose')} ${LOSS[m.captured]}</b>`; } }
+      paintBoard($('#bd'), ch.fen(), { flip: P.flip, hl: { [m.from]: 'last', [m.to]: lost ? 'bad' : 'last' } });
+      items.push(`<li class="${m.color === me ? 'me' : 'opp'}"><b>${m.color === me ? L('ты', 'you') : L('соперник', 'opponent')}:</b> ${esc(SN(m.san))}${lost}</li>`);
+      show();
+      if (ch.isGameOver()) break;
+    }
+    const res = mate != null && mate > 0 ? L(`Тебе ставят мат за ${mate} ${C.plural(mate, 'ход', 'хода', 'ходов')}.`, `You get mated in ${mate}.`)
+      : bal <= -1 ? L(`Итог: ты теряешь ${worst && V[worst] >= -bal - 1 ? LOSS[worst] : `материал (${-bal})`}.`, `Result: you lose ${worst && V[worst] >= -bal - 1 ? LOSS[worst] : `material (${-bal})`}.`)
+      : L('Итог: позиция у соперника лучше, чем после правильного хода.', 'Result: the opponent is better off than after the right move.');
+    const me2 = new Chess(f0).turn();
+    show(`<p class="losscard down">${res}${sAfter && st.bar0 ? `<br><span class="small">${L('Оценка', 'Eval')}: ${fmtEval(st.bar0, me2)} → ${fmtEval(sAfter, me2)}</span>` : ''}</p><button class="btn big" id="retry">↺ ${L('Попробовать ещё раз', 'Try again')}</button><button class="btn ghost xpbtn" id="xpr">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button>`);
+    const xr = $('#xpr');
+    if (xr) xr.onclick = () => {
+      if (XP) { xpClose(); xr.textContent = '🔍 ' + L('Разобрать на доске', 'Explore on the board'); return; }
+      xpOpen({ fen: f0, flip: P.flip, me, lastMove: last0, line: [uci].concat(pv), at: items.length });
+      xr.textContent = '✕ ' + L('Закрыть разбор', 'Close');
+    };
+    const b = $('#retry'); if (b) { b.scrollIntoView({ block: 'nearest', behavior: reduceMotion() ? 'auto' : 'smooth' }); await new Promise(r => { b.onclick = r; }); }
+    xpClose();
+    if (!alive()) return false;
+    st.fen = f0; st.last = last0; st.sel = null; draw(st.hintHl); setBar(st.bar0, P.flip); st.busy = false; buttons(true);
+    return true;
+  }
+  async function judge(uci, san, slid) {
+    st.tries++;
+    const same = (a, b) => a.slice(0, 4) === b.slice(0, 4) && (a[4] || '') === (b[4] || (a[4] ? 'q' : ''));
+    let good = same(uci, st.best), refute = '', refPv = null, refMate = null, refS = null;
+    if (!good) {
+      const ch = new Chess(st.fen); ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' });
+      if (ch.isCheckmate()) good = true;
+      else if (P.solution || st.bestWp != null) {
+        st.busy = true; say(L('Проверяю ход…', 'Checking your move…'));
+        try { const r = await eng.analyse(ch.fen(), { nodes: 120000, multipv: 1, token }); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && wp >= st.bestWp - 4;
+          if (!good && r.lines[0] && r.lines[0].pv[0]) { const rs = C.uciToSan(ch.fen(), r.lines[0].pv[0]); if (rs) refute = rs; refPv = r.lines[0].pv.slice(0, 5); refMate = r.lines[0].mate; refS = whiteScore(ch.fen(), r.lines[0]); } } catch (err) {}
+        st.busy = false;
+        if (!alive()) return;
+      }
+    }
+    if (good) {
+      say(uci.slice(0, 4) === st.best.slice(0, 4) ? L(`<b>Да! ${esc(san)}</b> — лучший ход.`, `<b>Yes! ${esc(san)}</b> is the best move.`) : L(`<b>${esc(san)} — тоже отличный ход!</b>`, `<b>${esc(san)} is a great move too!</b>`), 'ok');
+      return accept(uci, slid);
+    }
+    st.firstOk = false;
+    // show WHY it is bad: the board plays the punishment, then puts the position back
+    if (refPv && refPv.length) { const ok = await showRefutation(uci, refPv, refMate, slid, refS); if (!ok || !alive()) return; refute = ''; }
+    // 1st miss: just try again; 2nd miss: the next hint; 3rd miss: the answer
+    const rf = refute ? L(` Соперник ответит <b>${esc(refute)}</b>.`, ` Your opponent answers <b>${esc(refute)}</b>.`) : '';
+    if (st.tries === 1) { say(L(`«${esc(SN(san))}» — не лучший ход.`, `"${esc(SN(san))}" is not the best move.`) + rf + L(' Попробуй ещё раз.', ' Try again.'), 'bad'); draw(st.hintHl); }
+    else if (st.tries === 2 && st.hintStage < 2) giveHint(L(`«${esc(SN(san))}» — снова не то.`, `"${esc(SN(san))}" is not it either.`) + rf + '<br>');
+    else showStep();
+  }
+  // The idea behind the best move, in words, without giving the move away.
+  function ideaText() {
+    const t = st.step === 0 ? P.threatSq : null;
+    if (t) return { hl: { [t]: 'hint' }, text: L(`Подсказка: твоя фигура на <b>${t}</b> под ударом. Спаси её или ответь сильнее.`, `Hint: your piece on <b>${t}</b> is under attack. Save it, or answer with something stronger.`) };
+    const pv = P.solution ? P.solution.slice(st.step * 2) : st.pv ? st.pv.slice(st.played.length) : [st.best];
+    const mt = st.step === 0 && st.lines0 && st.lines0[0] ? st.lines0[0].mate : null;
+    let pi = null; try { pi = C.puzzleInfo(st.fen, pv, mt, st.step === 0 ? (P.whyCtx && P.whyCtx.prevFen) : null, st.step === 0 ? P.prev : null); } catch (e) {}
+    const m = pi ? pi.motif : 'quiet';
+    if (m === 'quiet' && !/[nbrqNBRQ]/.test(st.fen.split(' ')[0])) return { hl: null, text: L('Подсказка: это пешечный эндшпиль. Сосчитай ходы: кто первым дойдёт до пешек или до поля превращения? Король здесь — боевая фигура.', 'Hint: this is a pawn ending. Count the moves: who reaches the pawns or the promotion square first? The king is a fighting piece here.') };
+    const T2 = {
+      mate1: L('Здесь есть мат в один ход. Проверь все шахи.', 'There is mate in one here. Check every check.'),
+      mate: L('Король соперника в опасности: начни с хода, который не даёт ему передышки (шах или угроза мата).', "The enemy king is in danger: start with a move that gives no time to breathe (a check or a mate threat)."),
+      capture: L('Можно выиграть материал. Посмотри на все взятия: что стоит без защиты?', 'You can win material. Look at every capture: what is undefended?'),
+      save: L('Одна из твоих фигур в опасности. Сначала разберись с этим.', 'One of your pieces is in danger. Deal with that first.'),
+      check: L('Начни с шаха: он заставит соперника ответить, и откроется что-то ещё.', 'Start with a check: it forces a reply, and then something else opens up.'),
+      fork: L('Найди ход, который нападает сразу на две цели.', 'Find a move that attacks two targets at once.'),
+      attack: L('Нападай: какой ход создаёт угрозу, на которую соперник обязан ответить?', 'Attack: which move creates a threat your opponent must answer?'),
+      recapture: L('Соперник только что взял. Сначала проверь, можно ли забрать обратно, и чем лучше.', 'Your opponent just captured. First check whether you can take back, and with what.'),
+      quiet: L('Здесь главное — не взятие и не шах. Спроси себя: что угрожает соперник и какая моя фигура стоит хуже всех?', 'The key here is not a capture or a check. Ask yourself: what is my opponent threatening, and which of my pieces is worst placed?'),
+    };
+    return { hl: null, text: L('Подсказка: ', 'Hint: ') + (T2[m] || T2.quiet) };
+  }
+  function giveHint(pre) {
+    pre = pre || '';
+    if (st.done || st.busy) return;
+    st.hint = true;
+    const from = st.best.slice(0, 2);
+    if (!st.hintStage) { const it = ideaText(); st.hintHl = it.hl; say(pre + it.text, pre ? 'bad' : ''); st.hintStage = 1; }
+    else if (st.hintStage === 1) { st.hintHl = { [from]: 'hint' }; say(pre + L(`Подсказка: ходить нужно фигурой на <b>${from}</b>.`, `Hint: move the piece on <b>${from}</b>.`), pre ? 'bad' : ''); st.hintStage = 2; }
+    else return showStep();
+    draw(st.hintHl);
+  }
+  async function showStep() {
+    if (st.done || st.busy) return;
+    st.firstOk = false; st.shown = true;
+    const san = C.uciToSan(st.fen, st.best);
+    say(L(`Лучший ход: <b>${esc(san)}</b>.`, `Best move: <b>${esc(san)}</b>.`), 'mid');
+    st.busy = true; buttons(false);
+    draw({ [st.best.slice(0, 2)]: 'hint' });
+    await sleep(450);
+    if (!alive()) return;
+    return accept(st.best);
+  }
+  // After the answer: the board plays the best line on by itself, so you SEE what the move wins.
+  // pre-play the best line: what it wins (material, mate), cut where the material stops changing
+  function lineFacts(L0) {
+    const V = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+    const ch = new Chess(P.fen), me = ch.turn();
+    const mv = []; let bal = 0; const bals = [];
+    for (const u of L0.pv.slice(0, 7)) { let m; try { m = ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); } catch (e) { break; } if (!m) break; if (m.captured) bal += (m.color === me ? 1 : -1) * V[m.captured]; mv.push(m); bals.push(bal); if (ch.isGameOver()) break; }
+    let cut = mv.length;
+    const mate = L0.mate != null && L0.mate > 0 && ch.isCheckmate();
+    if (!mate) { let last = -1; for (let i = 0; i < bals.length; i++) if (i === 0 ? bals[0] !== 0 : bals[i] !== bals[i - 1]) last = i; cut = last >= 0 ? last + 1 : Math.min(4, mv.length); }
+    const shown = mv.slice(0, cut), net = cut ? bals[cut - 1] : 0;
+    const won = shown.filter(m => m.color === me && m.captured).map(m => m.captured).sort((a, b) => V[b] - V[a])[0];
+    return { me, shown, net, won, mate, V, check: !!(mv[0] && /[+#]/.test(mv[0].san)) };
+  }
+  // one line: WHY the best move is better (material / king safety / safety of a piece / threat / position)
+  function reasonLine(L0, why) {
+    const ACC = { p: L('пешку', 'a pawn'), n: L('коня', 'a knight'), b: L('слона', 'a bishop'), r: L('ладью', 'a rook'), q: L('ферзя', 'the queen') };
+    const F = lineFacts(L0), x = P.whyCtx || {}, w = (why || []).join(' ');
+    const tag = (ru, en, txt) => `<b>${L(ru, en)}</b> — ${txt}`;
+    if (L0.mate != null && L0.mate > 0) return tag('Мат', 'Mate', L0.mate === 1 ? L('сразу, король соперника не уходит.', 'right away, the king has no escape.') : L(`за ${L0.mate} ${C.plural(L0.mate, 'ход', 'хода', 'ходов')}, что бы соперник ни делал.`, `in ${L0.mate}, whatever the opponent does.`));
+    if (x.theirMate > 0) return tag('Безопасность короля', 'King safety', L(`твой ход в партии пропускал мат за ${x.theirMate}.`, `your game move allowed mate in ${x.theirMate}.`));
+    if (F.net >= 1) return tag('Материал', 'Material', L(`выигрываешь ${F.won && F.V[F.won] >= F.net - 1 ? ACC[F.won] : `${F.net} ${C.plural(F.net, 'очко', 'очка', 'очков')}`}.`, `you win ${F.won && F.V[F.won] >= F.net - 1 ? ACC[F.won] : F.net + ' points'}.`));
+    const save = w.match(/(уводит [а-яё]+ из-под удара|защищает [а-яё]+ на [a-h][1-8])|(moves your attacked [a-z]+ to safety|protects your [a-z]+ on [a-h][1-8])/);
+    if (save) return tag('Безопасность фигур', 'Piece safety', save[0] + '.');
+    if (x.lostMat >= 2) return tag('Материал', 'Material', L(`не теряешь ${x.lostPiece ? ACC[x.lostPiece] : 'материал'}, как в партии.`, `you keep ${x.lostPiece ? ACC[x.lostPiece] : 'material'} you lost in the game.`));
+    const thr = w.match(/(нападает сразу на две фигуры[^.]*|нападает на [а-яё]+ соперника на [a-h][1-8])|(attacks two pieces at once[^.]*|attacks the opponent's [a-z]+ on [a-h][1-8])/);
+    if (thr) return tag('Угроза', 'Threat', thr[0] + '.');
+    if (F.check) return tag('Инициатива', 'Initiative', L('шах: соперник обязан отвечать, а ты ведёшь игру.', 'check: the opponent must respond and you lead.'));
+    return tag('Позиция', 'Position', L('материал не меняется, но фигуры стоят лучше — это видно по оценке.', 'no material changes, but your pieces stand better — see the eval.'));
+  }
+  // numbers instead of words: eval after the right move vs after the game move (for the player)
+  function evalLine(L0) {
+    const me = new Chess(P.fen).turn(), sB = whiteScore(P.fen, L0), x = P.whyCtx || {};
+    return `${L('Оценка после правильного хода', 'Eval after the right move')}: <b>${fmtEval(sB, me)}</b>` + (x.evPlayed ? `, ${L('в партии было', 'in the game it was')}: <b class="neg">${fmtEval(x.evPlayed, me)}</b>` : '') + ` <span class="muted small">(${L('плюс = в твою пользу', 'plus = good for you')})</span>`;
+  }
+  function resultHTML(L0) {
+    const F = lineFacts(L0), V = F.V;
+    if (!F.shown.length) return `<p class="small">${evalLine(L0)}</p>`;
+    const ACC = { p: L('пешку', 'a pawn'), n: L('коня', 'a knight'), b: L('слона', 'a bishop'), r: L('ладью', 'a rook'), q: L('ферзя', 'the queen') };
+    const line = F.shown.map((m, i) => (i === 0 || m.color === F.me ? '' : '') + SN(m.san)).join(' ');
+    const res = F.mate ? L('мат', 'checkmate') : F.net >= 1 ? L(`выигрываешь ${F.won && V[F.won] >= F.net - 1 ? ACC[F.won] : `+${F.net}`}`, `you win ${F.won && V[F.won] >= F.net - 1 ? ACC[F.won] : `+${F.net}`}`) : F.net < 0 ? L('жертва, но позиция лучше', 'a sacrifice, but a better position') : L('ничего не теряешь', 'you lose nothing');
+    return `<p class="losscard up"><b>${esc(line)}</b> — ${res}<br><span class="small">${evalLine(L0)}</span></p>`;
+  }
+  async function playBest(L0) {
+    const box = $('#bline'); if (!box) return;
+    const F = lineFacts(L0), me = F.me, shown = F.shown, net = F.net, won = F.won, mate = F.mate, V = F.V;
+    if (!shown.length) return;
+    const ACC = { p: L('пешку', 'a pawn'), n: L('коня', 'a knight'), b: L('слона', 'a bishop'), r: L('ладью', 'a rook'), q: L('ферзя', 'the queen') };
+    const res = (mate ? L('Итог: мат! 🎯', 'Result: checkmate! 🎯')
+      : net >= 1 ? L(`Итог: ты выигрываешь ${won && V[won] >= net - 1 ? ACC[won] : `материал (+${net})`}.`, `Result: you win ${won && V[won] >= net - 1 ? ACC[won] : `material (+${net})`}.`)
+      : net < 0 ? L('Итог: ты отдаёшь немного материала, но позиция лучше.', 'Result: you give up some material, but the position is better.')
+      : L('Итог: ты ничего не теряешь.', 'Result: you lose nothing.')) + `<br><span class="small">${evalLine(L0)}</span>`;
+    const items = [];
+    const render = tail => { box.innerHTML = `<p class="exh">${L('Что этот ход даёт:', 'What this move gets you:')}</p><ol class="seq">${items.join('')}</ol>${tail || ''}`; };
+    async function run() {
+      items.length = 0; render(); if ($('#bagain')) $('#bagain').disabled = true;
+      const c = new Chess(P.fen);
+      paintBoard($('#bd'), P.fen, { flip: P.flip, hl: {} });
+      for (const m of shown) {
+        await sleep(items.length ? 900 : 500); if (!alive()) return;
+        await slideMove(m.from + m.to, $('#bd'), 700); if (!alive()) return;
+        c.move(m.san);
+        const mine = m.color === me;
+        const tag = m.captured ? (mine ? ` — <b class="pos">${L('забираешь', 'you take')} ${ACC[m.captured]}</b>` : ` — <b class="neg">${L('забирает', 'takes')} ${ACC[m.captured]}</b>`) : '';
+        items.push(`<li class="${mine ? 'me' : 'opp'}"><b>${mine ? L('ты', 'you') : L('соперник', 'opponent')}:</b> ${esc(SN(m.san))}${tag}</li>`);
+        paintBoard($('#bd'), c.fen(), { flip: P.flip, hl: { [m.from]: 'last', [m.to]: m.captured && mine ? 'to' : 'last' } });
+        render();
+      }
+      render(`<p class="losscard up">${res}</p><button class="btn ghost" id="bagain">↺ ${L('Показать ещё раз', 'Show again')}</button>`);
+      $('#bagain').onclick = run;
+    }
+    st.busy = true; await sleep(300); await run(); st.busy = false;
+  }
+  async function finish() {
+    st.done = true; buttons(false); stepbar();
+    if ($('#hint')) $('#hint').parentElement.style.display = 'none'; // nothing left to hint: give the space to the explanation
+    if (!st.lines0) { try { const r = await eng.analyse(P.fen, { nodes: 200000, multipv: 2, token }); st.lines0 = r.lines; } catch (err) {} }
+    if (!alive()) return;
+    const first = st.firstOk && !st.hint;
+    const note = P.onDone(st.firstOk, first);
+    const lines = st.lines0 || (P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
+    const bestSan = lines && lines[0] ? C.uciToSan(P.fen, lines[0].pv[0]) : '';
+    const why = st.lines0 ? C.whyBest(P.fen, st.lines0, P.whyCtx || {}) : [];
+    const pi = lines && lines[0] ? C.puzzleInfo(P.fen, lines[0].pv, lines[0].mate, P.whyCtx && P.whyCtx.prevFen, P.prev) : null;
+    if (P.steps > 1 || st.played.length > 1) say(st.firstOk ? L('<b>Отлично, вся комбинация найдена!</b>', '<b>Great, you found the whole sequence!</b>') : L('Комбинация показана до конца.', 'The whole sequence is shown.'), st.firstOk ? 'ok' : 'mid');
+    const hint2 = `<p class="muted small">${L('Доска свободна: ходи сам за обе стороны, ◀ ▶ — шаг по линии, под доской — оценка Stockfish.', 'The board is free: move for both sides, ◀ ▶ step through the line, Stockfish evaluates live.')}</p>`;
+    if (P.compact) {
+      if ($('#msg')) $('#msg').style.display = 'none';
+      const head = why.find(x => !/^После этого хода|^After this move/.test(x)) || why[0] || '';
+      const rule = P.rule ? P.rule() : '';
+      $('#after').innerHTML = `<div class="explain compact">
+        <p class="verdict">${first ? '✅ ' : ''}${L('Лучший ход', 'Best move')}: <b>${esc(SN(bestSan))}</b></p>
+        ${head ? `<p class="reason">${esc(head)}</p>` : lines && lines[0] ? `<p class="reason">${reasonLine(lines[0], why)}</p>` : ''}
+        ${lines && lines[0] ? resultHTML(lines[0]) : ''}
+        ${rule ? `<p class="rule mine">${esc(rule)}</p>` : ''}
+        <button class="btn big" id="next">${P.nextLabel}</button>
+        ${hint2}
+        <details class="more"><summary>${L('Подробнее', 'More')}</summary>
+          ${why.length > 1 ? `<ul class="whyl">${why.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+          ${pi ? `<p class="muted small">${L('Тема', 'Theme')}: <b>${esc(C.motifName(pi.motif))}</b></p>` : ''}
+          ${P.extraHtml ? P.extraHtml() : ''}
+          ${note ? `<p class="muted small">${note}</p>` : ''}</details></div>`;
+    } else {
+    if ($('#msg')) $('#msg').style.display = 'none';
+    $('#after').innerHTML = `<div class="explain">
+      <p class="verdict">${first ? '✅ ' : ''}${P.oppView ? L('Сильнейший ход соперника', "Opponent's strongest move") : L('Лучший ход', 'Best move')}: <b>${esc(SN(bestSan))}</b></p>
+      ${why.length ? `<p class="reason">${esc(why[0])}</p>` : ''}
+      ${lines && lines[0] ? resultHTML(lines[0]) : ''}
+      <button class="btn big" id="next">${P.nextLabel}</button>
+      ${hint2}
+      <details class="more"><summary>${L('Подробнее', 'More')}</summary>
+        ${why.length > 1 ? `<ul class="whyl">${why.slice(1).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        ${pi ? `<p class="muted small">${L('Тема', 'Theme')}: <b>${esc(C.motifName(pi.motif))}</b></p>` : ''}
+        ${P.extraHtml ? P.extraHtml() : ''}
+        ${note ? `<p class="muted small">${note}</p>` : ''}</details></div>`;
+    }
+    rerender = null;
+    $('#next').onclick = () => P.onNext();
+    if (lines && lines[0] && lines[0].pv) setBar(whiteScore(P.fen, lines[0]), P.flip);
+    // the board turns into a free analysis board: continue the game yourself, step the best line, live Stockfish
+    const solved = !st.shown && st.played.length;
+    const xline = solved ? st.played.slice() : (lines && lines[0] ? lines[0].pv.slice(0, 10) : st.played.slice());
+    xpOpen({ fen: P.fen, flip: P.flip, me: new Chess(P.fen).turn(), lastMove: P.prev, line: xline, at: solved ? st.played.length : 0 });
+    $('#next').focus({ preventScroll: true });
+    bumpStreak();
+  }
+
+  const tryMove = async (from, to, slid) => {
+    if (st.busy || st.done || !alive()) return;
+    const ch = new Chess(st.fen);
+    const cands = ch.moves({ square: from, verbose: true }).filter(m => m.to === to);
+    st.sel = null;
+    if (!cands.length) { draw(st.hintHl); return; }
+    // promotions: the expected piece if this is the solution square, otherwise a queen
+    const want = st.best && st.best.slice(0, 4) === from + to && st.best[4] ? st.best[4] : 'q';
+    const mv = cands.find(m => !m.promotion || m.promotion === want) || cands[0];
+    await judge(mv.from + mv.to + (mv.promotion || ''), mv.san, slid);
+  };
+  const canDrag = sq => { if (st.busy || st.done) return false; const ch = new Chess(st.fen); const p = ch.get(sq); return !!p && p.color === ch.turn(); };
+  dragBoard($('#bd'), { canDrag, drop: (f, t) => tryMove(f, t, true) });
+  $('#bd').onclick = async ev => {
+    if (Date.now() - ($('#bd')._dragged || 0) < 350) return;
+    const b = ev.target.closest('[data-sq]'); if (!b || st.busy || st.done) return;
+    const sq = b.dataset.sq; const ch = new Chess(st.fen); const p = ch.get(sq);
+    if (p && p.color === ch.turn()) { st.sel = sq; draw(st.hintHl); return; }
+    if (!st.sel) return;
+    await tryMove(st.sel, sq);
+  };
+  $('#hint').onclick = () => giveHint('');
+  $('#show').onclick = () => showStep();
+  startStep();
+}
+// ---- evaluation bar + numbers ----
+// engine line (score for the side to move) -> {c, m} from White's point of view, like the stored game evals
+function whiteScore(fen, L0) { if (!L0) return null; const sg = fen.split(' ')[1] === 'b' ? -1 : 1; return { c: L0.cp != null ? L0.cp * sg : null, m: L0.mate != null ? L0.mate * sg : null }; }
+// "+1.2" / "-0.4" / "0.0" / "M3" for a color (default White)
+function fmtEval(s, color) {
+  if (!s) return '—';
+  const sg = color === 'b' ? -1 : 1;
+  if (s.m != null) { const m = s.m * sg; return (m > 0 ? '' : '−') + 'M' + Math.abs(m); }
+  const v = Math.round((s.c || 0) * sg / 10) / 10;
+  return v === 0 ? '0.0' : (v > 0 ? '+' : '−') + Math.abs(v).toFixed(1);
+}
+const EVBAR = '<div class="evbar" id="evb" aria-label="eval"><i></i><b></b></div>';
+function setBar(s, flip) {
+  const el = $('#evb'); if (!el || !s) return;
+  const w = s.m != null ? (s.m > 0 ? 100 : 0) : C.wpFor(s, 'w');
+  el.classList.toggle('flip', !!flip);
+  el.querySelector('i').style.height = Math.max(3, Math.min(97, w)) + '%';
+  const b = el.querySelector('b'); b.textContent = fmtEval(s, 'w'); b.className = w >= 50 ? 'w' : 'k';
+}
+function wpOf(L0) {
+  // engine line, score from the side to move's point of view
+  if (L0.mate != null) return L0.mate > 0 ? 100 : 0;
+  return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * L0.cp)) - 1);
+}
+
+// ---------------- daily new puzzles (lichess puzzle database, CC0) ----------------
+// New positions every day, on the same themes as your own mistakes.
+const THEMES = {
+  // defensive themes for mistakes that are about what the OPPONENT can do to you
+  hang: ['defensiveMove'], tactic: ['defensiveMove', 'fork', 'pin', 'defensiveMove', 'intermezzo'], threat: ['defensiveMove', 'intermezzo'],
+  missed: ['fork', 'hangingPiece', 'discoveredAttack', 'pin'], king: ['defensiveMove'],
+  convert: ['endgame', 'crushing'], time: ['short'], other: ['advantage'],
+};
+const THEME_NAME = () => ({ hangingPiece: L('висящая фигура', 'hanging piece'), fork: L('вилка', 'fork'), pin: L('связка', 'pin'), skewer: L('сквозной удар', 'skewer'), discoveredAttack: L('вскрытое нападение', 'discovered attack'), defensiveMove: L('защита', 'defence'), intermezzo: L('промежуточный ход', 'in-between move'), mateIn1: L('мат в 1', 'mate in 1'), mateIn2: L('мат в 2', 'mate in 2'), exposedKing: L('атака на короля', 'exposed king'), capturingDefender: L('уничтожение защитника', 'removing the defender'), quietMove: L('тихий ход', 'quiet move'), endgame: L('эндшпиль', 'endgame'), crushing: L('реализация перевеса', 'converting an advantage'), short: L('быстрая тактика', 'quick tactic'), advantage: L('выигрыш позиции', 'gaining the advantage') });
+// The moves you MISSED in your own games, by motif -> lichess puzzle themes. Counted from your positions,
+// so the daily puzzles drill exactly the patterns you keep missing.
+const MOTIF_THEME = { fork: 'fork', capture: 'hangingPiece', mate1: 'mateIn1', mate: 'mateIn2', save: 'defensiveMove', check: 'exposedKing', attack: 'discoveredAttack', recapture: 'capturingDefender', quiet: 'quietMove' };
+function dailyThemes() {
+  const cnt = {};
+  for (const e of lessonEvents(true)) {
+    let m = null; try { m = info(e).motif; } catch (err) {}
+    const th = MOTIF_THEME[m]; if (th) cnt[th] = (cnt[th] || 0) + 1;
+    if (e.cat === 'hang' || e.cat === 'threat' || e.cat === 'tactic') cnt.defensiveMove = (cnt.defensiveMove || 0) + 0.5;
+  }
+  const top = Object.entries(cnt).filter(([, n]) => n >= 1).sort((x, y) => y[1] - x[1]).slice(0, 4).map(([theme, n]) => ({ theme, n: Math.round(n), themes: [theme] }));
+  return top.length ? top : [{ theme: 'fork', n: 0, themes: ['fork'] }, { theme: 'hangingPiece', n: 0, themes: ['hangingPiece'] }];
+}
+const PZ_LEVELS = [['easiest', -600], ['easier', -300], ['normal', 0], ['harder', 300], ['hardest', 600]];
+function pzTarget() {
+  const v = S.pzRating;
+  if (v && v !== 'auto') return +v;
+  const e = myElo() || 1500;
+  return Math.max(1400, Math.min(2400, Math.round((e + 150) / 50) * 50));
+}
+function myElo() {
+  // rating in the time control the player uses most (blitz and rapid ratings can differ a lot)
+  const gs = Object.values(S.games).filter(x => x.pgn);
+  const cnt = {}; for (const x of gs) cnt[x.tc] = (cnt[x.tc] || 0) + 1;
+  const tc = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+  const g = gs.filter(x => x.tc === tc).sort((a, b) => (b.end || 0) - (a.end || 0))[0];
+  if (!g) return null;
+  const p = C.parseGame({ pgn: g.pgn, url: g.url, time_class: g.tc, end_time: g.end / 1000 }, S.user);
+  return p && p.myElo;
+}
+async function fetchPuzzle(theme, target, skip) {
+  // lichess levels are relative to ~1500 for a guest: pick the closest level, then keep puzzles near the target rating
+  const lv = PZ_LEVELS.slice().sort((x, y) => Math.abs(1500 + x[1] - target) - Math.abs(1500 + y[1] - target))[0][0];
+  let best = null;
+  for (let k = 0; k < 7; k++) {
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 15000);
+    let j;
+    try {
+      const r = await fetch(`https://lichess.org/api/puzzle/next?angle=${encodeURIComponent(theme)}&difficulty=${lv}`, { headers: { Accept: 'application/json' }, signal: ac.signal });
+      if (r.status === 429) { await sleep(1500); continue; }
+      if (!r.ok) throw new Error('puzzles' + r.status);
+      j = await r.json();
+    } catch (err) { if (k >= 2 && !best) throw err; continue; } finally { clearTimeout(tm); }
+    if ((S.seenPz || []).includes(j.puzzle.id) || (skip || []).includes(j.puzzle.id)) continue;
+    const ch = new Chess(); let last = null;
+    try { for (const san of j.game.pgn.split(/\s+/).filter(Boolean)) { const mv = ch.move(san); last = mv.from + mv.to + (mv.promotion || ''); } } catch (e) { continue; }
+    const pz = { id: j.puzzle.id, fen: ch.fen(), prev: last, prevSan: j.game.pgn.split(/\s+/).pop(), solution: j.puzzle.solution, rating: +j.puzzle.rating || null, themes: j.puzzle.themes, theme };
+    const d = Math.abs((pz.rating || 1500) - target);
+    if (!best || d < best.d) best = { pz, d };
+    if (d <= 150) break;
+  }
+  return best && best.pz;
+}
+async function dailyPuzzles(more) {
+  const t = today();
+  if (!more && S.daily && S.daily.date === t && S.daily.items.length && !S.daily.finished) { S.mode = 'daily'; return dailyCard(); }
+  loadingScreen(); setLoad(0.3, L('Подбираю задачи…', 'Picking puzzles…'), L(`Рейтинг ~${pzTarget()}, темы твоих ошибок.`, `Rating ~${pzTarget()}, your mistake themes.`));
+  try {
+    const plan = dailyThemes(), target = pzTarget();
+    const want = [0, 1, 0, 2, 1].map(k => plan[k % plan.length] || plan[0]);
+    const items = []; let done = 0;
+    const got = await Promise.all(want.map(async (p, k) => { await sleep(k * 250); const pz = await fetchPuzzle(p.theme, target + (k === 4 ? 100 : 0), []).catch(() => null); setLoad(0.3 + 0.13 * (++done)); return pz ? Object.assign(pz, { cat: p.theme, n: p.n }) : null; }));
+    for (const pz of got) if (pz && !items.some(x => x.id === pz.id)) items.push(pz);
+    if (!items.length) throw new Error('nopuzzles');
+    S.daily = { date: t, items, ids: items.map(x => x.id), idx: 0, first: 0, finished: false, isDaily: true };
+    S.mode = 'daily'; save();
+    dailyCard();
+  } catch (e) { home(L('Не получилось загрузить новые задачи. Проверь интернет и попробуй ещё раз.', 'Could not load new puzzles. Check your internet and try again.')); }
+}
+function dailyCard() {
+  const D = S.daily; const pz = D.items[D.idx];
+  if (!pz) return finish();
+  const flip = new Chess(pz.fen).turn() === 'b';
+  const steps = Math.ceil(pz.solution.length / 2);
+  runPuzzle({
+    key: pz.id, fen: pz.fen, flip, prev: pz.prev, solution: pz.solution, steps, total: D.items.length, idx: D.idx,
+    pills: `<span class="pill">${esc((THEME_NAME()[pz.theme] || pz.theme))}${pz.n ? L(` · ты упустил ${pz.n} раз`, ` · you missed it ${pz.n}×`) : ''}</span><span class="pill soft">${pz.rating || ''}</span>`,
+    sub: L(`Соперник сыграл <b>${esc(SN(pz.prevSan))}</b>.`, `Opponent played <b>${esc(pz.prevSan)}</b>.`),
+    extraHtml: () => `<p class="muted small">${L('Задача из открытой базы lichess.org (CC0).', 'Puzzle from the open lichess.org database (CC0).')} <a href="https://lichess.org/training/${encodeURIComponent(pz.id)}" target="_blank" rel="noopener">lichess.org/training/${esc(pz.id)}</a></p>`,
+    onDone: (ok, first) => { if (first) D.first++; S.seenPz = (S.seenPz || []).concat(pz.id).slice(-400); save(); return ''; },
+    nextLabel: D.idx + 1 < D.items.length ? L('Дальше', 'Next') : L('Готово', 'Done'),
+    onNext: () => { D.idx++; save(); D.idx < D.items.length ? dailyCard() : finish(); },
+  });
+}
+
+// ---------------- streak (days in a row with any practice) ----------------
+function bumpStreak() {
+  const t = today(); const s = S.streak || { last: null, n: 0, best: 0 };
+  if (s.last === t) return;
+  s.n = s.last && daysBetween(s.last, t) === 1 ? s.n + 1 : 1; s.last = t; s.best = Math.max(s.best || 0, s.n);
+  S.streak = s; save();
+}
+function streakNow() { const s = S.streak; if (!s || !s.last) return 0; const d = daysBetween(s.last, today()); return d <= 1 ? s.n : 0; }
+
+function finish() {
+  const day = sess(); day.finished = true;
+  if (day.isDaily) { save(); return finishView(); }
+  if (day.extra) S.log = (S.log || []).concat([{ date: day.date, total: day.ids.length, first: day.first, x: 1 }]);
+  else S.log = (S.log || []).filter(x => x.date !== day.date || x.x).concat([{ date: day.date, total: day.ids.length, first: day.first }]);
+  save();
+  finishView();
+}
+function finishView() {
+  const day = sess();
+  const top = C.buildDNA(summaries()).ranked[0];
+  const unseen = unseenCount();
+  shell(`<section class="band done"><div class="card focus">
+    <p class="kicker">${day.isDaily ? L('Новые задачи решены', 'New puzzles done') : day.extra ? L('Задачи решены', 'Puzzles done') : L('Урок дня пройден', 'Today\'s lesson is done')}${streakNow() ? ' · ' + L(`серия ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`) : ''}</p>
+    <h2>${L(`${day.first} из ${day.ids.length} — с первой попытки`, `${day.first} of ${day.ids.length} on the first try`)}</h2>
+    <p class="big">${top ? L('В следующей партии держи в голове одно правило:', 'In your next game, keep one rule in mind:') : L('Правило на следующую партию:', 'A rule for your next game:')}</p>
+    <p class="rule">${esc(top ? C.CATS[top.cat].rule : C.CATS.missed.rule)}</p>
+    <p>${day.isDaily ? L('Завтра будут новые задачи на твои темы. Каждый день подряд продлевает серию.', 'Tomorrow there will be new puzzles on your themes. Every day in a row extends your streak.') : L('Завтра будет новый урок. Позиции, где ты ошибся, вернутся через пару дней. Сыграй несколько партий и нажми «Обновить партии»: я посмотрю, стала ли ошибка реже.', 'Tomorrow there will be a new lesson. Positions you got wrong will come back in a couple of days. Play a few games and press "Refresh games": I will check whether the mistake got rarer.')}</p>
+    <button class="btn big" id="more">${day.isDaily ? L('Ещё 5 задач', '5 more puzzles') : unseen ? L('Из моих партий', 'From my games') : L('Повторить трудные', 'Repeat the hard ones')}</button>
+    ${day.isDaily ? '' : `<button class="btn big ghost" id="dailyb">${L('Новые задачи на мои темы', 'New puzzles on my themes')}</button>`}
+    <button class="btn big ghost" id="h">${L('На главную', 'Home')}</button></div></section>`, () => finishView());
+  $('#h').onclick = () => home();
+  $('#more').onclick = () => (day.isDaily ? dailyPuzzles(true) : extraLesson());
+  if ($('#dailyb')) $('#dailyb').onclick = () => dailyPuzzles(false);
+}
+
+// ---------------- openings section ----------------
+// Opening names and lines come from lichess-org/chess-openings (CC0). The tree is built from them:
+// every position on a known line, the book moves from it, and the name of the opening there.
+let OT = null;
+const pkey = fen => fen.split(' ').slice(0, 4).join(' ');
+const famOf = name => name.split(':')[0].trim();
+function openingTree() { return OT; }
+// Build the book tree once. Positions reached by a shared prefix are computed only once,
+// and the work is split into slices so the page stays responsive on phones.
+async function buildOpeningTree(onProgress) {
+  if (OT) return OT;
+  const nodes = new Map(); const named = new Map(); const fam = new Map(); const lines = [];
+  const node = k => { let n = nodes.get(k); if (!n) { n = { next: new Map() }; nodes.set(k, n); } return n; };
+  const start = new Chess().fen();
+  const pre = new Map([['', { fen: start, k: pkey(start) }]]);
+  const src = window.OPENINGS || [];
+  const ch = new Chess();
+  let t0 = performance.now();
+  for (let li = 0; li < src.length; li++) {
+    const [eco, name, u, custom] = src[li];
+    const moves = u.split(' ');
+    let prefix = '', cur = pre.get(''), ok = true;
+    for (const m of moves) {
+      const np = prefix ? prefix + ' ' + m : m;
+      let nx = pre.get(np);
+      if (!nx) {
+        ch.load(cur.fen);
+        let mv; try { mv = ch.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] || undefined }); } catch (e) { mv = null; }
+        if (!mv) { ok = false; break; }
+        const f = ch.fen(); nx = { fen: f, k: pkey(f), san: mv.san }; pre.set(np, nx);
+      }
+      const n = node(cur.k);
+      const c = n.next.get(m) || { san: nx.san, lines: 0 }; c.lines++; n.next.set(m, c);
+      prefix = np; cur = nx;
+    }
+    if (!ok) continue;
+    node(cur.k);
+    const L0 = { eco, name, moves, custom: !!custom };
+    const was = named.get(cur.k);
+    if (!was || was.moves.length > moves.length) named.set(cur.k, L0);
+    const f = famOf(name);
+    const fe = fam.get(f) || { name: f, eco, root: null, rootName: null, lines: [] };
+    fe.lines.push(L0);
+    // the family's starting line: the line named exactly like the family, else the shortest one
+    if (!fe.root || (name === f && fe.rootName !== f) || (fe.rootName !== f && moves.length < fe.root.length)) { fe.root = moves; fe.rootName = name; }
+    fam.set(f, fe);
+    lines.push(L0);
+    if (performance.now() - t0 > 40) { onProgress && onProgress(li / src.length); await new Promise(r => setTimeout(r, 0)); t0 = performance.now(); }
+  }
+  OT = { nodes, named, fam, lines };
+  return OT;
+}
+// Walk one game through the book. The name is the last named position seen in the first 30 plies
+// (so transpositions are named correctly); "out" is the first move played from a book position
+// that is not a book move.
+function bookWalk(uci) {
+  const T = openingTree();
+  const ch = new Chess(); let name = null, eco = null, out = null, namedPly = 0;
+  for (let i = 0; i < uci.length && i < 30; i++) {
+    const k = pkey(ch.fen());
+    const n = T.nodes.get(k);
+    const m = uci[i];
+    if (!out && n && n.next.size && !n.next.has(m)) out = { ply: i, fen: ch.fen(), played: m, book: [...n.next.entries()].sort((a, b) => b[1].lines - a[1].lines).slice(0, 4).map(([u, c]) => ({ u, san: c.san })) };
+    try { ch.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] || undefined }); } catch (e) { break; }
+    const nm = T.named.get(pkey(ch.fen())); if (nm) { name = nm.name; eco = nm.eco; namedPly = i + 1; }
+  }
+  if (out) out.playedSan = C.uciToSan(out.fen, out.played);
+  return { name, eco, out, line: uci.slice(0, namedPly) };
+}
+let OSTAT = null; // in-memory cache of the opening stats (not saved)
+function openingStats() {
+  const sig = LANG + '|' + S.user + '|' + Object.keys(S.games).length + '|' + Math.max(0, ...Object.values(S.games).map(g => g.end || 0));
+  if (OSTAT && OSTAT.sig === sig) return OSTAT.v;
+  const rows = [];
+  for (const [id, g] of Object.entries(S.games)) {
+    if (!g.pgn) continue;
+    const p = C.parseGame({ pgn: g.pgn, url: g.url, time_class: g.tc, end_time: g.end / 1000 }, S.user);
+    if (!p) continue;
+    delete g._ow; // older versions saved this; it is recomputed in memory now
+    const w = bookWalk(p.uci);
+    // how much the user's first own non-book move cost, in winning chances
+    let cost = null;
+    if (w.out && g.ev && g.ev[w.out.ply] && g.ev[w.out.ply + 1]) cost = Math.round(C.wpFor(g.ev[w.out.ply], p.color) - C.wpFor(g.ev[w.out.ply + 1], p.color));
+    const early = g.sum ? g.sum.events.filter(e => e.i < 24).length : 0;
+    rows.push({ id, url: g.url, color: p.color, score: p.score, name: w.name || L('Без названия', 'Unnamed'), fam: w.name ? famOf(w.name) : L('Без названия', 'Unnamed'), line: w.line.join(' '), out: w.out, cost, early, date: p.date, opponent: p.opponent });
+  }
+  const group = (list, keyf) => { const m = new Map(); for (const r of list) { const k = keyf(r); const e = m.get(k) || { key: k, n: 0, pts: 0, w: 0, d: 0, l: 0, early: 0, rows: [] }; e.n++; e.pts += r.score; e.early += r.early; e[r.score === 1 ? 'w' : r.score === 0.5 ? 'd' : 'l']++; e.rows.push(r); m.set(k, e); } return [...m.values()].sort((a, b) => b.n - a.n); };
+  // the line you reach most often inside each opening (the trainer starts there)
+  const topLine = e => { const c = {}; for (const r of e.rows) if (r.line) c[r.line] = (c[r.line] || 0) + 1; return Object.keys(c).sort((a, b) => c[b] - c[a] || b.length - a.length)[0] || ''; };
+  const v0 = { white: group(rows.filter(r => r.color === 'w'), r => r.fam), black: group(rows.filter(r => r.color === 'b'), r => r.fam) };
+  for (const e of [...v0.white, ...v0.black]) e.line = topLine(e);
+  const v = { rows, white: v0.white, black: v0.black };
+  OSTAT = { sig, v };
+  return v;
+}
+let OQUERY = '';
+function openingsHome() {
+  const T = openingTree();
+  const st = openingStats();
+  const UN = L('Без названия', 'Unnamed');
+  const pct = e => Math.round((e.pts / e.n) * 100);
+  const wdl = e => `${e.w}–${e.d}–${e.l}`;
+  const row = (e, color) => `<button class="orow" data-fam="${esc(e.key)}" data-color="${color}" data-uci="${esc(e.line || '')}"><span class="oname"><b>${esc(e.key)}</b><small>${e.n} ${L(C.plural(e.n, 'партия', 'партии', 'партий'), e.n === 1 ? 'game' : 'games')} · ${wdl(e)}${e.early ? ' · ' + L(`ошибок до 12 хода: ${e.early}`, `early mistakes: ${e.early}`) : ''}</small></span><span class="obar"><i style="width:${pct(e)}%"></i></span><span class="opct ${pct(e) < 40 ? 'bad' : pct(e) >= 60 ? 'ok' : ''}" title="${L('очков набрано', 'score')}">${pct(e)}%</span></button>`;
+  const list = (arr, color) => arr.length ? arr.slice(0, 6).map(e => row(e, color)).join('') : `<p class="muted">${L('Пока нет партий этим цветом.', 'No games with this colour yet.')}</p>`;
+  // weakest openings: only with at least 3 games, so one bad day does not decide it
+  const weak = [...st.white.map(e => ({ ...e, color: 'w' })), ...st.black.map(e => ({ ...e, color: 'b' }))].filter(e => e.n >= 3 && e.pts / e.n < 0.5 && e.key !== UN).sort((a, b) => a.pts / a.n - b.pts / b.n || b.n - a.n).slice(0, 3);
+  // where you leave the book with your own move AND it costs you (Stockfish: at least 8% winning chances)
+  const dev = new Map();
+  for (const r of st.rows) {
+    if (!r.out || r.cost == null || r.cost < 8) continue;
+    const mine = (r.out.ply % 2 === 0) === (r.color === 'w');
+    if (!mine) continue;
+    const k = r.out.fen + '|' + r.out.played;
+    const e = dev.get(k) || { ...r.out, n: 0, cost: 0, fam: r.fam, color: r.color, moveNo: Math.floor(r.out.ply / 2) + 1 }; e.n++; e.cost = Math.max(e.cost, r.cost); dev.set(k, e);
+  }
+  const devs = [...dev.values()].sort((a, b) => b.n * b.cost - a.n * a.cost).slice(0, 4);
+  const fams = [...T.fam.values()].sort((a, b) => b.lines.length - a.lines.length);
+  shell(`
+  ${navHTML('open')}
+  <section class="band"><div class="card focus">
+    <p class="kicker">${L('Дебюты', 'Openings')}</p>
+    <h2>${L('Твои дебюты', 'Your openings')}</h2>
+    <p class="muted small">${L(`${st.rows.length} партий · % = твои очки · нажми, чтобы тренировать`, `${st.rows.length} games · % = your score · tap to practise`)}</p>
+    <input id="ofind" placeholder="${L('Найти любой дебют: sicilian najdorf, kings indian, B90, alien…', 'Find any opening: sicilian najdorf, kings indian, B90, alien…')}" autocomplete="off" value="${esc(OQUERY)}">
+    <div class="olist" id="oall"></div>
+  </div></section>
+  ${(() => { const a = Object.values(opAll()); if (!a.length) return ''; const due = opDue(); return `<section class="band"><div class="card ${due.length ? 'focus' : ''}"><h2 class="h">${L('Повторение', 'Review')}</h2>
+    <p class="muted small">${L(`Выучено линий: ${a.length} · на сегодня: ${due.length}`, `Lines learned: ${a.length} · due today: ${due.length}`)}</p>
+    <div class="olist">${(due.length ? due : a.map(v => ({ ...v, k: opKey(v.moves, v.color) })).sort((x, y) => x.due - y.due).slice(0, 4)).map(v => `<button class="orow" data-rev="${esc(v.k)}"><span class="oname"><b>${esc(v.name)}</b><small>${v.color === 'w' ? L('белыми', 'White') : L('чёрными', 'Black')} · ${v.due <= opDay() ? L('пора повторить', 'due now') : L(`через ${v.due - opDay()} дн.`, `in ${v.due - opDay()} d`)}</small></span></button>`).join('')}</div></div></section>`; })()}
+  <section class="band"><h2 class="h">${L('Чаще всего играешь белыми', 'Most played as White')}</h2><div class="olist">${list(st.white, 'w')}</div></section>
+  <section class="band"><h2 class="h">${L('Чаще всего играешь чёрными', 'Most played as Black')}</h2><div class="olist">${list(st.black, 'b')}</div></section>
+  ${weak.length ? `<section class="band"><h2 class="h">${L('Где ты чаще проигрываешь', 'Where you lose most')}</h2><div class="olist">${weak.map(e => row(e, e.color)).join('')}</div></section>` : ''}
+  <section class="band"><h2 class="h">${L('Где теряешь вне книги', 'Where leaving the book costs you')}</h2>
+  ${devs.length ? devs.map(d => `<div class="dev card"><div class="ex">${boardHTML(d.fen, { small: true, flip: d.color === 'b', hl: { [d.played.slice(0, 2)]: 'from', [d.played.slice(2, 4)]: 'bad' } })}<div>
+      <p class="exh">${esc(d.fam)} · ${L(`ход ${d.moveNo}`, `move ${d.moveNo}`)} · ${d.n}×</p>
+      <p>${L(`Ты играешь <b>${esc(d.playedSan)}</b>, и по Stockfish это стоит тебе около ${d.cost} пунктов шансов на победу (из 100). Названные линии продолжаются так:`, `You play <b>${esc(d.playedSan)}</b>, and Stockfish says it costs you about ${d.cost} points of winning chances (out of 100). Named lines continue with`)} <b>${d.book.map(b => esc(b.san)).join(', ')}</b>.</p>
+      <button class="btn ghost small" data-fen="${esc(d.fen)}" data-color="${d.color}" data-fam="${esc(d.fam)}">${L('Разобрать эту позицию', 'Study this position')}</button></div></div></div>`).join('')
+    : `<p class="muted small">${L('Всё хорошо: выход из книги почти ничего не стоит.', 'All good: leaving the book costs you almost nothing.')}</p>`}
+  </section>
+  <p class="band muted small">${L(`В базе ${T.lines.length} вариантов в ${T.fam.size} дебютах. Названия и ходы: lichess-org/chess-openings (CC0).`, `${T.lines.length} variations in ${T.fam.size} openings. Names and moves: lichess-org/chess-openings (CC0).`)}</p>`, () => openingsHome());
+  navWire();
+  const fill = q => {
+    OQUERY = q;
+    const ql = norm(q); const words = ql.split(' ').filter(Boolean);
+    if (!ql) { $('#oall').innerHTML = ''; return; }
+    const hitF = f => words.every(w => norm(f.name).includes(w)) || f.eco.toLowerCase() === ql;
+    const arr = fams.filter(hitF).slice(0, 8);
+    // a search also finds single variations, e.g. "alien" -> Caro-Kann Defense: Alien Gambit
+    const vars = ql.length >= 3 ? T.lines.map((l, i) => ({ l, i })).filter(x => (x.l.name.includes(':') || x.l.eco.toLowerCase() === ql) && (words.every(w => norm(x.l.name).includes(w)) || x.l.eco.toLowerCase() === ql) && !arr.some(f => f.name === x.l.name)).slice(0, 12) : [];
+    $('#oall').innerHTML = arr.map(famRow).join('')
+      + vars.map(x => `<button class="orow" data-fam="${esc(famOf(x.l.name))}" data-line="${x.i}"><span class="oname"><b>${esc(x.l.name)}</b><small>${esc(x.l.eco)} · ${esc(lineSan(x.l.moves))}</small></span></button>`).join('')
+      || `<p class="muted">${L('Ничего не нашлось.', 'Nothing found.')}</p>`;
+  };
+  const famRow = f => `<button class="orow" data-fam="${esc(f.name)}"><span class="oname"><b>${esc(f.name)}</b><small>${esc(f.eco)} · ${f.lines.length} ${L(C.plural(f.lines.length, 'вариант', 'варианта', 'вариантов'), f.lines.length === 1 ? 'variation' : 'variations')}</small></span></button>`;
+  fill(OQUERY);
+  $('#ofind').oninput = e => fill(e.target.value);
+  app.onclick = e => {
+    const rv = e.target.closest('[data-rev]'); if (rv) { const v = opAll()[rv.dataset.rev]; if (v) course(v.fam, v.color, v.moves, 3); return; }
+    const b = e.target.closest('[data-fam]'); if (!b || !$('#ofind')) return;
+    const fam = b.dataset.fam; if (!T.fam.get(fam)) return;
+    const line = b.dataset.line != null ? T.lines[+b.dataset.line] : null;
+    // your own opening: start from the line you actually reach in your games
+    const mine = !line && b.dataset.uci ? b.dataset.uci.split(' ') : null;
+    trainer(fam, b.dataset.color || sideOf(line ? line.name : fam), b.dataset.fen || null, line ? line.moves : mine);
+  };
+}
+
+// Interactive trainer: explore (move both sides, the book tells you what comes next),
+// drill (the site plays book moves for the other side, you answer from the book), and watch any variation.
+// which side an opening "belongs" to, judged by its name: White's attacks and gambits, Black's defences
+function sideOf(name) {
+  const v = name.includes(':') ? name.split(':')[1] : name;
+  if (/Countergambit|Declined|Defen[cs]e|Refusal/i.test(v)) return 'b';
+  if (/Gambit|Attack|Opening|Game|System/i.test(v)) return 'w';
+  return /Defen[cs]e|Counter/i.test(name) ? 'b' : 'w';
+}
+function lineSan(moves) { const ch = new Chess(); const out = []; for (let i = 0; i < moves.length; i++) { const m = moves[i]; const mv = ch.move({ from: m.slice(0, 2), to: m.slice(2, 4), promotion: m[4] || undefined }); out.push((i % 2 ? '' : (i / 2 + 1) + '.') + mv.san); } return out.join(' '); }
+// lower-case, no accents/apostrophes/punctuation: "King's Indian" -> "kings indian"
+const norm = t => String(t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// Drag-and-drop on a board: press a piece, drag it, release on a square.
+let DRAG = null;
+function dragBoard(bd, o) {
+  if (!bd) return;
+  bd.onpointerdown = e => {
+    if (e.button && e.button !== 0) return;
+    const sq = e.target.closest('[data-sq]'); if (!sq || !o.canDrag(sq.dataset.sq)) return;
+    const pc = sq.querySelector('.pc'); if (!pc) return;
+    DRAG = { bd, o, from: sq.dataset.sq, x: e.clientX, y: e.clientY, pc, ghost: null };
+  };
+}
+window.addEventListener('pointermove', e => {
+  const d = DRAG; if (!d) return;
+  if (!d.ghost) {
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return;
+    const r = d.pc.getBoundingClientRect(); d.w = r.width; d.h = r.height;
+    d.ghost = d.pc.cloneNode(true);
+    Object.assign(d.ghost.style, { position: 'fixed', width: r.width + 'px', height: r.height + 'px', pointerEvents: 'none', zIndex: 60, transform: 'scale(1.15)', margin: 0 });
+    document.body.appendChild(d.ghost); d.pc.style.opacity = '.25';
+  }
+  d.ghost.style.left = (e.clientX - d.w / 2) + 'px'; d.ghost.style.top = (e.clientY - d.h / 2) + 'px';
+  e.preventDefault();
+}, { passive: false });
+const endDrag = e => {
+  const d = DRAG; DRAG = null; if (!d || !d.ghost) return;
+  d.ghost.remove(); d.pc.style.opacity = '';
+  d.bd._dragged = Date.now();
+  const el = e && document.elementFromPoint(e.clientX, e.clientY);
+  const t = el && el.closest && el.closest('[data-sq]');
+  if (t && d.bd.contains(t) && t.dataset.sq !== d.from) d.o.drop(d.from, t.dataset.sq);
+};
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', () => endDrag(null));
+
+let trainerTok = null;
+// Stockfish's opinion of each book move (centipawns for the side that plays it), cached per position.
+const BOOKEVAL = new Map();
+const BOOKWAIT = new Map(); // searches in flight, so the same position is never searched twice at once
+function bookEvals(fen, book, isAlive) {
+  const k = pkey(fen);
+  if (BOOKEVAL.has(k)) return Promise.resolve(BOOKEVAL.get(k));
+  if (BOOKWAIT.has(k)) return BOOKWAIT.get(k);
+  const p = (async () => {
+    const eng = getEngine(); await eng.ready;
+    const out = {};
+    for (const b of book.slice(0, 7)) {
+      if (isAlive && !isAlive()) return null; // the trainer was closed: stop, cache nothing
+      const ch = new Chess(fen); ch.move({ from: b.u.slice(0, 2), to: b.u.slice(2, 4), promotion: b.u[4] || undefined });
+      if (ch.isGameOver()) { out[b.u] = ch.isCheckmate() ? 10000 : 0; continue; }
+      const r = await eng.analyse(ch.fen(), { nodes: 70000, multipv: 1 });
+      if (r.failed) return null;
+      const l = r.lines[0]; if (!l) continue;
+      out[b.u] = l.mate != null ? (l.mate > 0 ? -10000 : 10000) : -l.cp; // the reply's score is from the opponent's side
+    }
+    BOOKEVAL.set(k, out);
+    return out;
+  })().finally(() => BOOKWAIT.delete(k));
+  BOOKWAIT.set(k, p);
+  return p;
+}
+// Tag each book move: main (as good as the best one), ok (a bit worse), dub (Stockfish says it loses material/position).
+function tagBook(book, ev) {
+  if (!ev) return book;
+  const known = book.filter(b => ev[b.u] != null);
+  if (!known.length) return book;
+  const best = Math.max(...known.map(b => ev[b.u]));
+  return book.map(b => {
+    const v = ev[b.u]; if (v == null) return { ...b, tag: 'ok' };
+    const d = best - v;
+    // quick searches are noisy: only call a move dubious when it is clearly worse AND clearly bad
+    return { ...b, cp: v, tag: d <= 40 ? 'main' : ((d >= 120 && v <= -100) || d >= 250) ? 'dub' : 'ok' };
+  }).sort((x, y) => ((x.tag === 'dub') - (y.tag === 'dub')) || (y.lines - x.lines)); // most popular first, dubious last
+}
+const pawns = cp => (Math.abs(cp) >= 10000 ? (cp > 0 ? '+M' : '−M') : (cp > 0 ? '+' : cp < 0 ? '−' : '') + Math.abs(cp / 100).toFixed(1));
+// book scores are for the side to move; show them from White's view, like every chess site (+ = White is better)
+const wpawns = (cp, fen) => pawns(fen.split(' ')[1] === 'w' ? cp : -cp);
+
+function trainer(famName, color, startFen, startLine) {
+  app.onclick = null;
+  const TT = (trainerTok = {});
+  const alive = () => trainerTok === TT && TT.sc === screenTok;
+  const T = openingTree(); const F = T.fam.get(famName);
+  const st = { mode: 'explore', color, hist: [], fen: null, last: null, drillOk: 0, drillBad: 0, busy: false, watch: null, dtok: null };
+  const rootMoves = startLine || F.root || [];
+  st.base = startFen || new Chess().fen();
+  const mk = (ch, u) => ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined });
+  const replay = () => { const ch = new Chess(st.base); for (const h of st.hist) mk(ch, h.u); st.fen = ch.fen(); st.last = st.hist.length ? st.hist[st.hist.length - 1].u : null; return ch; };
+  const START0 = startFen;
+  const reset = () => {
+    st.busy = false; st.dtok = null; st.watch = null; st.sel = null;
+    startFen = START0; st.base = START0 || new Chess().fen(); // Restart goes back to where this trainer began
+    const ch = new Chess(st.base); st.hist = [];
+    if (!startFen) for (const m of rootMoves) { const mv = mk(ch, m); st.hist.push({ u: m, san: mv.san }); }
+    st.fen = ch.fen(); st.last = st.hist.length ? st.hist[st.hist.length - 1].u : null;
+  };
+  reset();
+  const rawBook = fen => { const n = T.nodes.get(pkey(fen)); return n ? [...n.next.entries()].sort((a, b) => b[1].lines - a[1].lines).map(([u, c]) => ({ u, san: c.san, lines: c.lines })) : []; };
+  const bookAt = fen => tagBook(rawBook(fen), BOOKEVAL.get(pkey(fen)));
+  const nameAt = () => { const ch = new Chess(st.base); let nm = null; for (const h of st.hist) { mk(ch, h.u); const x = T.named.get(pkey(ch.fen())); if (x) nm = x; } return nm; };
+  // what each book move leads to: the first named position down that branch
+  const leadsTo = (fen, u) => { const ch = new Chess(fen); mk(ch, u); for (let d = 0; d < 6; d++) { const nm = T.named.get(pkey(ch.fen())); if (nm) return nm.name; const b = rawBook(ch.fen()); if (!b.length) return null; mk(ch, b[0].u); } return null; };
+  // variations grouped by ECO code, then shortest first
+  const variations = F.lines.slice().sort((a, b) => a.eco.localeCompare(b.eco) || a.moves.length - b.moves.length);
+  const names = list => list.map(x => '<b>' + esc(x.san) + '</b>').join(', ');
+  const goodBook = book => { const g = book.filter(b => b.tag !== 'dub'); return g.length ? g : book; };
+
+  function chipsHTML(book, myTurn) {
+    if (st.mode === 'drill' && myTurn) return `<span class="muted small">${L('Найди ход сам. Подсказка — по кнопке.', 'Find it yourself. Use the hint if stuck.')}</span>`;
+    return book.slice(0, 7).map(b => {
+      const to = leadsTo(st.fen, b.u);
+      const tag = b.tag === 'dub' ? `<em class="dub">?! ${L('сомнительно', 'dubious')}</em>` : '';
+      return `<button class="chip2 ${b.tag === 'main' ? 'main' : ''} ${b.tag === 'dub' ? 'dubc' : ''}" data-u="${b.u}">${esc(b.san)}${b.cp != null ? ` <i class="ev">${wpawns(b.cp, st.fen)}</i>` : ''}${tag}${to ? `<small>${esc(to.replace(famName + ': ', ''))}</small>` : ''}</button>`;
+    }).join('');
+  }
+  // ask Stockfish about the book moves here, then refresh the chips in place
+  function evalChips() {
+    const fen = st.fen; const book = rawBook(fen);
+    if (!book.length || BOOKEVAL.has(pkey(fen))) return Promise.resolve();
+    return bookEvals(fen, book, alive).then(r => {
+      if (!r) return;
+      if (!alive() || st.fen !== fen || !$('.chips')) return;
+      const myTurn = new Chess(fen).turn() === st.color;
+      $('.chips').innerHTML = chipsHTML(bookAt(fen), myTurn);
+      wireChips();
+      const b0 = bookAt(fen)[0];
+      if (st.mode === 'explore' && b0 && !st.sel) { for (const el of document.querySelectorAll('#bd .hint')) el.classList.remove('hint'); const q = $(`#bd [data-sq="${b0.u.slice(0, 2)}"]`); if (q) q.classList.add('hint'); }
+    }).catch(() => {});
+  }
+  function wireChips() { for (const c of document.querySelectorAll('.chip2')) c.onclick = () => play(c.dataset.u); }
+
+  function render(msg, cls) {
+    const y = window.scrollY; const keep = !!$('#bd') && !!$('.tabs');
+    const ch = new Chess(st.fen); const turn = ch.turn();
+    const book = bookAt(st.fen);
+    const nm = nameAt();
+    const myTurn = turn === st.color;
+    const hl = st.last ? { [st.last.slice(0, 2)]: 'last', [st.last.slice(2, 4)]: 'last' } : {};
+    if (st.sel) { hl[st.sel] = 'sel'; for (const m of ch.moves({ square: st.sel, verbose: true })) hl[m.to] = (hl[m.to] ? hl[m.to] + ' ' : '') + (m.captured ? 'cap' : 'dot'); }
+    if (st.mode === 'explore' && book[0] && !st.sel) { hl[book[0].u.slice(0, 2)] = (hl[book[0].u.slice(0, 2)] || '') + ' hint'; }
+    const moves = st.hist.map((h, i) => (i % 2 === 0 ? `<b>${i / 2 + 1}.</b> ` : '') + esc(h.san)).join(' ');
+    const custom = F.lines.some(l => l.custom) && /Alien/i.test((nm && nm.name) || (startLine ? 'Alien' : ''));
+    shell(`
+    <section class="band lesson">
+      <div class="lesson-head"><button class="btn ghost" id="oback">← ${L('Дебюты', 'Openings')}</button>
+        <button class="pill soft swc" id="swc" title="${L('Сменить цвет', 'Switch colour')}">${st.color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')} ⇄</button></div>
+      <div class="tabs" role="tablist">
+        <button class="tab ${st.mode === 'explore' ? 'on' : ''}" data-mode="explore">${L('Изучать', 'Explore')}</button>
+        <button class="tab ${st.mode === 'drill' ? 'on' : ''}" data-mode="drill">${L('Тренировка', 'Drill')}</button>
+        <button class="tab ${st.mode === 'watch' ? 'on' : ''}" data-mode="watch">${L('Варианты', 'Lines')}</button>
+      </div>
+      ${startFen ? '' : `<button class="btn learnbtn" id="olearn">🎓 ${L('Выучить эту линию', 'Learn this line')}</button>`}
+      <h2 class="oh">${nm ? esc(nm.name) : esc(famName)} ${nm ? `<small class="muted">${esc(nm.eco)}</small>` : ''}</h2>
+      ${custom ? `<p class="note small">${L('Ветки после 6.Nxf7 добавлены вручную. Гамбит некорректен: после 7...e6 или 7...c5 лучше у чёрных. Хорош в блице.', 'Lines after 6.Nxf7 added by hand. Unsound: after 7...e6 or 7...c5 Black is better. Fun in blitz.')}</p>` : ''}
+      <p class="mvlist">${moves || '&nbsp;'}</p>
+      <div class="play"><div id="bd">${boardHTML(st.fen, { flip: st.color === 'b', hl })}</div>
+        <div class="side">
+          <div id="msg" class="msg ${cls || ''}" role="status" aria-live="polite">${msg || defaultMsg(book, myTurn, turn)}</div>
+          ${st.mode !== 'watch' && book.length ? `<div class="chips" style="margin-top:10px">${chipsHTML(book, myTurn)}</div><p class="muted small">${L('+ лучше белым · − лучше чёрным', '+ White better · − Black better')}</p>` : ''}
+          ${st.mode === 'watch' ? `<input id="vfind" placeholder="${L('Найти вариант…', 'Find a variation…')}" autocomplete="off" value="${esc(st.vq || '')}"><div class="vlist" id="vlist"></div>` : ''}
+          <div class="row">
+            <button class="btn ghost" id="undo" ${st.hist.length ? '' : 'disabled'}>↶ ${L('Назад', 'Undo')}</button>
+            ${st.mode === 'drill' ? `<button class="btn ghost" id="ohint">${L('Подсказка', 'Hint')}</button>` : `<button class="btn ghost" id="onext" ${book.length ? '' : 'disabled'}>${L('Ход', 'Next')} ▶</button>`}
+            <button class="btn ghost" id="oreset">⟲ ${L('Сначала', 'Restart')}</button>
+          </div>
+          ${st.mode === 'drill' ? `<p class="muted small">${L(`Верно: ${st.drillOk} · ошибок: ${st.drillBad}`, `Correct: ${st.drillOk} · mistakes: ${st.drillBad}`)}</p>` : ''}
+        </div></div>
+    </section>`, () => render());
+    TT.sc = screenTok;
+    if (keep) window.scrollTo(0, y);
+    navWire();
+    $('#oback').onclick = () => openingsHome();
+    if ($('#olearn')) $('#olearn').onclick = () => { st.watch = null; st.dtok = null; course(famName, st.color, courseLine(st.hist.length > rootMoves.length ? st.hist.map(h => h.u) : rootMoves, famName)); };
+    $('#swc').onclick = () => { st.color = st.color === 'w' ? 'b' : 'w'; st.sel = null; st.watch = null; if (st.mode === 'drill') { reset(); render(); drillStep(); } else render(); };
+    for (const t of document.querySelectorAll('.tab')) t.onclick = () => {
+      const from = st.mode; st.mode = t.dataset.mode; st.sel = null;
+      // after watching a line, Explore continues from where it stopped
+      if (from === 'watch' && st.mode === 'explore' && st.hist.length) { st.watch = null; st.busy = false; }
+      else reset();
+      render(); evalChips(); if (st.mode === 'drill') drillStep();
+    };
+    $('#undo').onclick = () => {
+      const floor = startFen ? 0 : Math.min(rootMoves.length, (F.root || rootMoves).length); // never undo past the start of this opening
+      if (st.hist.length <= floor) return;
+      st.watch = null; st.dtok = null; st.busy = false; st.sel = null;
+      st.hist.pop(); const ch = replay();
+      if (st.mode === 'drill' && st.hist.length > floor && ch.turn() !== st.color) { st.hist.pop(); replay(); }
+      render(); evalChips(); if (st.mode === 'drill') drillStep();
+    };
+    $('#oreset').onclick = () => { reset(); render(); evalChips(); if (st.mode === 'drill') drillStep(); };
+    if ($('#onext')) $('#onext').onclick = () => { const b = bookAt(st.fen)[0]; if (b) play(b.u); };
+    if ($('#ohint')) $('#ohint').onclick = () => { const b = goodBook(bookAt(st.fen)); if (!b.length) return; render(L(`Подсказка: хорошие ходы по теории здесь: ${names(b.slice(0, 3))}. Главный начинается с поля <b>${b[0].u.slice(0, 2)}</b>.`, `Hint: good book moves here are ${names(b.slice(0, 3))}. The main one starts on <b>${b[0].u.slice(0, 2)}</b>.`), 'mid'); };
+    wireChips();
+    if (st.mode === 'watch') {
+      const fillV = q => {
+        const words = norm(q).split(' ').filter(Boolean);
+        $('#vlist').innerHTML = variations.filter(v => words.every(w => norm(v.name + ' ' + v.eco).includes(w))).slice(0, 60).map(v => `<button class="vrow" data-vi="${variations.indexOf(v)}"><b>${esc(v.name.replace(famName + ': ', '') || famName)}</b><small>${esc(v.eco)} · ${esc(lineSan(v.moves.slice(0, 10)))}${v.moves.length > 10 ? ' …' : ''} · ${Math.ceil(v.moves.length / 2)} ${L('ходов', 'moves')}</small></button>`).join('');
+        for (const b of document.querySelectorAll('.vrow')) b.onclick = () => watchLine(variations[+b.dataset.vi]);
+      };
+      fillV(st.vq || ''); $('#vfind').oninput = e => { st.vq = e.target.value; fillV(st.vq); };
+    }
+    const bd = $('#bd');
+    const tryMove = (from, to, slid) => {
+      if (st.busy || st.mode === 'watch' || !alive()) return;
+      const ch2 = new Chess(st.fen);
+      const cands = ch2.moves({ square: from, verbose: true }).filter(m => m.to === to); st.sel = null;
+      if (!cands.length) return render();
+      const bookU = rawBook(st.fen).map(b => b.u).find(u => u.slice(0, 4) === from + to);
+      play(bookU || (from + to + (cands[0].promotion ? 'q' : '')), slid);
+    };
+    const canMove = sq => { if (st.busy || st.mode === 'watch') return false; const ch2 = new Chess(st.fen); if (st.mode === 'drill' && ch2.turn() !== st.color) return false; const p = ch2.get(sq); return !!p && p.color === ch2.turn(); };
+    dragBoard(bd, { canDrag: canMove, drop: (f, t) => tryMove(f, t, true) });
+    bd.onclick = ev => {
+      if (Date.now() - (bd._dragged || 0) < 350) return;
+      const b = ev.target.closest('[data-sq]'); if (!b || st.busy || st.mode === 'watch') return;
+      const sq = b.dataset.sq; const ch2 = new Chess(st.fen); const p = ch2.get(sq);
+      if (st.mode === 'drill' && ch2.turn() !== st.color) return;
+      if (p && p.color === ch2.turn()) { st.sel = sq; render(); return; }
+      if (!st.sel) return;
+      tryMove(st.sel, sq);
+    };
+  }
+  function defaultMsg(book, myTurn, turn) {
+    if (!book.length) return L('Теория закончилась. Дальше: развитие, центр, король в безопасности.', 'End of the book. Now: develop, centre, king safety.');
+    if (st.mode === 'drill') return myTurn ? L('Твой ход по теории.', 'Your book move.') : L('Соперник думает…', 'Opponent is thinking…');
+    if (st.mode === 'watch') return L('Выбери вариант.', 'Pick a line.');
+    return L(`Ход ${turn === 'w' ? 'белых' : 'чёрных'}. Главный ход подсвечен.`, `${turn === 'w' ? 'White' : 'Black'} to move. Main move highlighted.`);
+  }
+  async function play(u, slid) {
+    if (st.busy || !alive()) return;
+    const f0 = st.fen;
+    const ch = new Chess(st.fen);
+    if (!ch.moves({ verbose: true }).some(m => m.from + m.to === u.slice(0, 4))) return render();
+    // judge drill moves with Stockfish's view of the book moves
+    if (st.mode === 'drill') { st.busy = true; await evalChips(); st.busy = false; if (!alive() || st.fen !== f0) return; }
+    const book = bookAt(st.fen); const hit = book.find(b => b.u === u); const inBook = !!hit;
+    if (!slid) { st.busy = true; await slideMove(u, $('#bd'), 150); st.busy = false; if (!alive() || st.fen !== f0) return; }
+    let mv; try { mv = mk(ch, u); } catch (e) { return render(); }
+    const good = goodBook(book);
+    if (st.mode === 'drill' && book.length && (!inBook || hit.tag === 'dub')) {
+      st.drillBad++;
+      return render(!inBook
+        ? L(`<b>${esc(mv.san)}</b> — не по теории. Здесь хорошо: ${names(good.slice(0, 3))}.`, `<b>${esc(mv.san)}</b> is not a book move. Good moves here: ${names(good.slice(0, 3))}.`)
+        : L(`<b>${esc(mv.san)}</b> есть в книге, но это ловушка или слабый ход: Stockfish даёт ${wpawns(hit.cp, f0)}. Лучше ${names(good.slice(0, 2))}.`, `<b>${esc(mv.san)}</b> is in the book, but it is a trap or a weak move: Stockfish gives ${wpawns(hit.cp, f0)}. Better is ${names(good.slice(0, 2))}.`), 'bad');
+    }
+    st.hist.push({ u, san: mv.san }); st.fen = ch.fen(); st.last = u;
+    const nb = bookAt(st.fen); const nm = T.named.get(pkey(st.fen));
+    const side = new Chess(st.fen).turn() === 'w' ? L('белых', 'White') : L('чёрных', 'Black');
+    if (st.mode === 'drill') {
+      st.drillOk++;
+      const rare = hit && hit.tag === 'ok' && good[0] && good[0].u !== u;
+      render(L(`<b>Верно: ${esc(mv.san)}.</b>${rare ? ` Играбельно, но главный ход здесь ${names(good.slice(0, 1))}.` : ''}${nm ? ' ' + esc(nm.name) + '.' : ''}`, `<b>Right: ${esc(mv.san)}.</b>${rare ? ` Playable, but the main move here is ${names(good.slice(0, 1))}.` : ''}${nm ? ' ' + esc(nm.name) + '.' : ''}`), 'ok');
+      return drillStep();
+    }
+    let msg, mcls = 'ok';
+    if (!inBook && book.length) { msg = L(`<b>${esc(mv.san)}</b> — этого хода нет в книге. Здесь обычно играют ${names(good.slice(0, 3))}. Нажми «Назад», чтобы вернуться.`, `<b>${esc(mv.san)}</b> is not in the book. Here people usually play ${names(good.slice(0, 3))}. Press Undo to go back.`); mcls = 'bad'; }
+    else {
+      const warn = hit && hit.tag === 'dub' ? L(` Осторожно: Stockfish считает этот ход слабым (${wpawns(hit.cp, f0)}).`, ` Careful: Stockfish rates this move as weak (${wpawns(hit.cp, f0)}).`) : '';
+      if (warn) mcls = 'mid';
+      msg = nb.length
+        ? L(`${esc(mv.san)}${nm ? ` — это <b>${esc(nm.name)}</b>` : ''}.${warn} Дальше по теории за ${side}: ${names(nb.slice(0, 3))}.`, `${esc(mv.san)}${nm ? ` — this is <b>${esc(nm.name)}</b>` : ''}.${warn} Next in the book for ${side}: ${names(nb.slice(0, 3))}.`)
+        : L(`${esc(mv.san)}${nm ? ` — <b>${esc(nm.name)}</b>` : ''}.${warn} Конец известной линии.`, `${esc(mv.san)}${nm ? ` — <b>${esc(nm.name)}</b>` : ''}.${warn} End of the known line.`);
+    }
+    render(msg, mcls);
+    evalChips();
+  }
+  let FK = null;
+  function famKeys() {
+    if (FK) return FK;
+    FK = new Set();
+    for (const l of F.lines) { const c2 = new Chess(); try { for (const u of l.moves) { mk(c2, u); FK.add(pkey(c2.fen())); } } catch (e) {} }
+    return FK;
+  }
+  async function drillStep() {
+    const ch = new Chess(st.fen); const f0 = st.fen; const tok = (st.dtok = {});
+    if (ch.turn() === st.color) { evalChips(); return; }
+    const raw = rawBook(st.fen);
+    if (!raw.length) return render(L(`<b>Линия пройдена!</b> Верно: ${st.drillOk}. Нажми «Сначала», чтобы получить другую ветку.`, `<b>Line complete!</b> Correct: ${st.drillOk}. Press Restart for another branch.`), 'ok');
+    st.busy = true;
+    const okNow = () => alive() && st.mode === 'drill' && st.fen === f0 && st.dtok === tok;
+    await evalChips();
+    if (!okNow()) { if (st.dtok === tok) st.busy = false; return; }
+    // the opponent picks a sound book move, weighted by how many known lines follow it
+    let book = goodBook(bookAt(st.fen));
+    // stay inside this opening: prefer replies that keep following one of its lines
+    const fk = famKeys();
+    const inFam = book.filter(b => { const c2 = new Chess(st.fen); mk(c2, b.u); return fk.has(pkey(c2.fen())); });
+    if (inFam.length) book = inFam;
+    const tot = book.reduce((a, b) => a + b.lines, 0); let r = Math.random() * tot; let pick = book[0];
+    for (const b of book) { r -= b.lines; if (r <= 0) { pick = b; break; } }
+    await slideMove(pick.u, $('#bd'), 170);
+    if (!okNow()) { if (st.dtok === tok) st.busy = false; return; }
+    st.busy = false;
+    const mv = mk(ch, pick.u);
+    st.hist.push({ u: pick.u, san: mv.san }); st.fen = ch.fen(); st.last = pick.u;
+    const nb = rawBook(st.fen); const nm = T.named.get(pkey(st.fen));
+    render(nb.length ? L(`Соперник сыграл <b>${esc(mv.san)}</b>${nm ? ` (${esc(nm.name)})` : ''}. Твой ход.`, `Opponent played <b>${esc(mv.san)}</b>${nm ? ` (${esc(nm.name)})` : ''}. Your move.`)
+      : L(`Соперник сыграл <b>${esc(mv.san)}</b>. <b>Линия пройдена!</b> Нажми «Сначала» для новой ветки.`, `Opponent played <b>${esc(mv.san)}</b>. <b>Line complete!</b> Press Restart for a new branch.`), nb.length ? '' : 'ok');
+    if (nb.length) evalChips();
+  }
+  async function watchLine(v) {
+    const token = (st.watch = {});
+    st.base = new Chess().fen(); startFen = null;
+    const ch = new Chess(); st.hist = []; st.fen = ch.fen(); st.last = null; render(L(`Показываю: <b>${esc(v.name)}</b>`, `Showing: <b>${esc(v.name)}</b>`), 'mid');
+    const ok = () => alive() && st.watch === token && st.mode === 'watch';
+    for (const m of v.moves) {
+      await sleep(550); if (!ok()) return;
+      await slideMove(m, $('#bd'), 200); if (!ok()) return;
+      const mv = mk(ch, m);
+      st.hist.push({ u: m, san: mv.san }); st.fen = ch.fen(); st.last = m;
+      render(L(`Показываю: <b>${esc(v.name)}</b>`, `Showing: <b>${esc(v.name)}</b>`), 'mid');
+    }
+    st.watch = null;
+    render(L(`<b>${esc(v.name)}</b> (${esc(v.eco)}). Переключись на «Изучать», чтобы продолжить отсюда, или выбери другой вариант.`, `<b>${esc(v.name)}</b> (${esc(v.eco)}). Switch to Explore to continue from here, or pick another variation.`), 'ok');
+  }
+  render();
+  evalChips();
+}
+
+// ---------------- opening course: learn a line → recall it → spaced repetition ----------------
+// 3 stages, the way a coach teaches a line: 1) see + copy (arrow shows your move), 2) from memory,
+// 3) the line returns for review after 1, 3, 7, 14, 30 days (a mistake sends it back to day 1).
+const OPK = 'coach:op';
+const OP_DAYS = [1, 3, 7, 14, 30];
+const opAll = () => LS.get(OPK, {});
+const opKey = (moves, color) => color + ':' + moves.join(' ');
+const opDay = () => Math.floor(Date.now() / 864e5);
+function opDue() { const a = opAll(), t = opDay(); return Object.entries(a).map(([k, v]) => ({ k, ...v })).filter(v => v.due <= t).sort((x, y) => x.due - y.due); }
+function opSave(moves, color, name, fam, perfect) {
+  const a = opAll(), k = opKey(moves, color), o = a[k] || { box: -1 };
+  o.box = perfect ? Math.min(OP_DAYS.length - 1, o.box + 1) : 0;
+  o.due = opDay() + OP_DAYS[o.box]; o.moves = moves; o.color = color; o.name = name; o.fam = fam; o.n = (o.n || 0) + 1;
+  a[k] = o; LS.set(OPK, a); return o;
+}
+// main line of an opening: its named moves, then the most-played book move, up to 7 moves each
+// main lines of popular openings (hand-checked: every move legal, passes through the lichess family line)
+const MAINLINE = {"Italian Game": "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6 e1g1 e8g8", "Ruy Lopez": "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6", "Sicilian Defense": "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6", "French Defense": "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5 f8e7 e4e5 f6d7", "Caro-Kann Defense": "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4 h7h6", "Scandinavian Defense": "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c8f5", "Queen's Gambit Declined": "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 h7h6", "Queen's Gambit Accepted": "d2d4 d7d5 c2c4 d5c4 g1f3 g8f6 e2e3 e7e6 f1c4 c7c5 e1g1 a7a6", "Slav Defense": "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5", "King's Indian Defense": "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5", "Nimzo-Indian Defense": "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5 g1f3 c7c5", "English Opening": "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5", "Scotch Game": "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6 b7c6 e4e5 d8e7", "Petrov's Defense": "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5 f1d3", "Pirc Defense": "e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f1e2 e8g8 e1g1", "Alekhine Defense": "e2e4 g8f6 e4e5 f6d5 d2d4 d7d6 g1f3 c8g4 f1e2 e7e6", "Dutch Defense": "d2d4 f7f5 g2g3 g8f6 f1g2 e7e6 g1f3 f8e7 e1g1 e8g8 c2c4 d7d6", "Grünfeld Defense": "d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5 e2e4 d5c3 b2c3 f8g7", "Vienna Game": "e2e4 e7e5 b1c3 g8f6 f2f4 d7d5 f4e5 f6e4 g1f3", "King's Gambit": "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 h2h4 g5g4 f3e5", "Four Knights Game": "e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 f1b5 f8b4 e1g1 e8g8 d2d3 d7d6", "Philidor Defense": "e2e4 e7e5 g1f3 d7d6 d2d4 g8f6 b1c3 b8d7 f1c4 f8e7 e1g1 e8g8", "Queen's Pawn Game": "d2d4 d7d5 g1f3 g8f6 c1f4 e7e6 e2e3 c7c5 c2c3 b8c6", "Modern Defense": "e2e4 g7g6 d2d4 f8g7 b1c3 d7d6 c1e3 a7a6 d1d2 b7b5", "Catalan Opening": "d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7 g1f3 e8g8 e1g1 d5c4"};
+function courseLine(start, fam) {
+  const ml = MAINLINE[fam] ? MAINLINE[fam].split(' ') : null, cur = start.join(' ');
+  if (ml && ml.join(' ').startsWith(cur) && ml.length > start.length) return ml;
+  const cap = start.length + 6;
+  const T = openingTree(); const ch = new Chess(); const out = [];
+  for (const u of start) { try { ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); out.push(u); } catch (e) { break; } }
+  while (out.length < Math.min(14, cap)) {
+    const n = T.nodes.get(pkey(ch.fen())); if (!n || !n.next.size) break;
+    const [u] = [...n.next.entries()].sort((a, b) => b[1].lines - a[1].lines)[0];
+    ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); out.push(u);
+  }
+  return out;
+}
+function setArrows(el, arrows, flip) {
+  const b = el.querySelector('.board'); if (!b) return;
+  const old = b.querySelector('svg.arrows'); if (old) old.remove();
+  if (arrows && arrows.length) b.insertAdjacentHTML('beforeend', arrowsSVG(arrows, flip));
+}
+function course(fam, color, moves, stage0) {
+  app.onclick = null;
+  const T = openingTree();
+  const ch0 = new Chess(); const sans = [];
+  for (const u of moves) { const m = ch0.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); sans.push(m.san); }
+  const nameOf = () => { const c = new Chess(); let nm = null; for (const u of moves) { c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); const x = T.named.get(pkey(c.fen())); if (x) nm = x.name; } return nm || fam; };
+  const name = nameOf();
+  const mine = i => (i % 2 === 0) === (color === 'w');
+  const myCount = moves.filter((_, i) => mine(i)).length;
+  const st = { stage: stage0 || 1, i: 0, fen: new Chess().fen(), errs: 0, miss: 0, busy: false, sel: null, tok: {} };
+  const flip = color === 'b';
+  const STG = [null, L('1. Смотри и повторяй', '1. Watch and copy'), L('2. По памяти', '2. From memory'), L('Повторение', 'Review')];
+  const moveList = () => sans.map((sn, i) => `<span class="${i < st.i ? (mine(i) ? 'mv me' : 'mv') : 'mv fut'}">${i % 2 === 0 ? `<b>${i / 2 + 1}.</b>` : ''}${st.stage === 1 || i < st.i ? esc(sn) : '…'}</span>`).join(' ');
+  function screen() {
+    shell(`${navHTML('open')}
+    <section class="band lesson">
+      <div class="lesson-head"><button class="btn ghost" id="cback">← ${L('Дебюты', 'Openings')}</button><span class="pill soft">${color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')}</span></div>
+      <p class="kicker">${STG[st.stage]}</p>
+      <h2 class="oh">${esc(name)}</h2>
+      <p class="mvlist" id="cml">${moveList()}</p>
+      <div class="play"><div id="bd">${boardHTML(st.fen, { flip })}</div>
+        <div class="side"><div id="msg" class="msg" role="status" aria-live="polite"></div><div class="row" id="crow"></div></div></div>
+    </section>`, () => screen());
+    navWire();
+    $('#cback').onclick = () => openingsHome();
+    wire(); step();
+  }
+  const say = (h, c) => { const m = $('#msg'); if (m) { m.innerHTML = h; m.className = 'msg ' + (c || ''); } };
+  const row = h => { const r = $('#crow'); if (r) r.innerHTML = h; };
+  const paint = (arrows, last) => { const bd = $('#bd'); paintBoard(bd, st.fen, { flip, hl: last ? { [last.slice(0, 2)]: 'last', [last.slice(2, 4)]: 'last' } : (st.sel ? { [st.sel]: 'sel' } : {}) }); setArrows(bd, arrows, flip); $('#cml').innerHTML = moveList(); };
+  const apply = u => { const c = new Chess(st.fen); c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); st.fen = c.fen(); st.i++; };
+  async function step() {
+    const tok = st.tok = {}; const ok = () => st.tok === tok && $('#bd');
+    if (st.i >= moves.length) return done();
+    const u = moves[st.i];
+    if (!mine(st.i)) {
+      st.busy = true; await sleep(st.stage === 1 ? 650 : 350); if (!ok()) return;
+      await slideMove(u, $('#bd'), 320); if (!ok()) return;
+      apply(u); st.busy = false; paint(null, u);
+      return step();
+    }
+    st.miss = 0;
+    const word = SN(sans[st.i]);
+    if (st.stage === 1) { paint([{ uci: u, c: 'best' }], st.i ? moves[st.i - 1] : null); say(L(`Твой ход: <b>${esc(word)}</b> (${esc(sans[st.i])}). Сделай его — стрелка показывает.`, `Your move: <b>${esc(word)}</b> (${esc(sans[st.i])}). Play it — follow the arrow.`)); }
+    else { paint(null, st.i ? moves[st.i - 1] : null); say(L(`Ход ${Math.floor(st.i / 2) + 1}. Вспомни и сыграй.`, `Move ${Math.floor(st.i / 2) + 1}. Recall and play it.`)); }
+    row(st.stage === 1 ? '' : `<button class="btn ghost" id="chint">${L('Не помню', "Can't recall")}</button>`);
+    if ($('#chint')) $('#chint').onclick = () => { st.errs++; st.miss = 2; paint([{ uci: u, c: 'best' }], st.i ? moves[st.i - 1] : null); say(L(`Здесь: <b>${esc(word)}</b> (${esc(sans[st.i])}).`, `Here: <b>${esc(word)}</b> (${esc(sans[st.i])}).`), 'mid'); };
+  }
+  async function tryMove(from, to, slid) {
+    if (st.busy || st.i >= moves.length || !mine(st.i)) return;
+    const u = moves[st.i]; st.sel = null;
+    if (from + to !== u.slice(0, 4)) {
+      const c = new Chess(st.fen); if (!c.moves({ square: from, verbose: true }).some(m => m.to === to)) return paint(st.stage === 1 || st.miss ? [{ uci: u, c: 'best' }] : null);
+      st.miss++; if (st.stage > 1) st.errs++;
+      paint(st.stage === 1 || st.miss >= 2 ? [{ uci: u, c: 'best' }] : null, st.i ? moves[st.i - 1] : null);
+      return say(st.miss >= 2 || st.stage === 1 ? L(`Не тот ход. Нужен: <b>${esc(SN(sans[st.i]))}</b> — по стрелке.`, `Not that one. Needed: <b>${esc(SN(sans[st.i]))}</b> — follow the arrow.`) : L('Не тот ход. Попробуй ещё раз.', 'Not that one. Try again.'), 'bad');
+    }
+    st.busy = true;
+    if (!slid) await slideMove(u, $('#bd'), 200);
+    apply(u); st.busy = false; paint(null, u); say(L('✅ Верно', '✅ Right'), 'ok');
+    step();
+  }
+  function wire() {
+    const bd = $('#bd');
+    const can = sq => { if (st.busy || st.i >= moves.length || !mine(st.i)) return false; const p = new Chess(st.fen).get(sq); return !!p && p.color === color; };
+    dragBoard(bd, { canDrag: can, drop: (f, t) => tryMove(f, t, true) });
+    bd.onclick = ev => {
+      if (Date.now() - (bd._dragged || 0) < 350) return;
+      const b = ev.target.closest('[data-sq]'); if (!b) return;
+      const sq = b.dataset.sq;
+      if (can(sq)) { st.sel = sq; return paint(st.stage === 1 || st.miss >= 2 ? [{ uci: moves[st.i], c: 'best' }] : null); }
+      if (st.sel) tryMove(st.sel, sq);
+    };
+  }
+  function done() {
+    st.tok = {};
+    if (st.stage === 1) {
+      say(L(`<b>Линия пройдена: ${myCount} твоих ходов.</b><br>Теперь то же самое по памяти, без стрелок.`, `<b>Line done: ${myCount} moves of yours.</b><br>Now the same from memory, no arrows.`), 'ok');
+      row(`<button class="btn" id="cgo">${L('По памяти →', 'From memory →')}</button><button class="btn ghost" id="cagain">↺ ${L('Ещё раз', 'Again')}</button>`);
+      $('#cgo').onclick = () => { st.stage = 2; restart(); };
+      $('#cagain').onclick = () => restart();
+      return;
+    }
+    const o = opSave(moves, color, name, fam, st.errs === 0);
+    const when = OP_DAYS[o.box];
+    say(st.errs === 0
+      ? L(`<b>🎯 Без ошибок!</b> Повторение через ${when} ${C.plural(when, 'день', 'дня', 'дней')}. Каждый раз без ошибок — интервал растёт.`, `<b>🎯 No mistakes!</b> Review in ${when} day${when > 1 ? 's' : ''}. Each clean run makes the gap longer.`)
+      : L(`Ошибок: <b>${st.errs}</b>. Повторим завтра. Пройди ещё раз сейчас — так запоминается быстрее.`, `Mistakes: <b>${st.errs}</b>. Review tomorrow. Run it again now — it sticks faster.`), st.errs ? 'mid' : 'ok');
+    row(`<button class="btn" id="cagain">↺ ${L('Ещё раз по памяти', 'Again from memory')}</button><button class="btn ghost" id="cnext">${L('К дебютам', 'Openings')}</button>`);
+    $('#cagain').onclick = () => { st.stage = 2; restart(); };
+    $('#cnext').onclick = () => openingsHome();
+  }
+  function restart() { st.i = 0; st.errs = 0; st.fen = new Chess().fen(); st.sel = null; screen(); }
+  screen();
+}
+
+// top navigation between the coach and the openings section
+function navHTML(active) {
+  return `<nav class="band topnav"><button class="tabn ${active === 'coach' ? 'on' : ''}" data-nav="coach">${L('Тренер', 'Coach')}</button><button class="tabn ${active === 'open' ? 'on' : ''}" data-nav="open">${L('Дебюты', 'Openings')}</button></nav>`;
+}
+function navWire() { for (const b of document.querySelectorAll('[data-nav]')) b.onclick = () => (b.dataset.nav === 'open' ? openings() : (app.onclick = null, home())); }
+
+
+let openingsLoading = null;
+function loadOpenings() {
+  if (window.OPENINGS) return Promise.resolve();
+  return openingsLoading || (openingsLoading = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'openings.js'; sc.onload = res; sc.onerror = () => { openingsLoading = null; rej(new Error('openings')); }; document.head.appendChild(sc); }));
+}
+async function openings() {
+  shell(`${navHTML('open')}<section class="band"><div class="card"><p id="oload">${L('Загружаю базу дебютов…', 'Loading the openings book…')}</p></div></section>`);
+  navWire();
+  const my = screenTok;
+  try { await loadOpenings(); } catch (e) { if (screenTok === my) home(L('Не получилось загрузить базу дебютов. Проверь интернет.', 'Could not load the openings book. Check your connection.')); return; }
+  if (screenTok !== my) return;
+  await buildOpeningTree(f => { const el = $('#oload'); if (el && screenTok === my) el.textContent = L(`Готовлю дебюты… ${Math.round(f * 100)}%`, `Preparing openings… ${Math.round(f * 100)}%`); });
+  if (screenTok !== my) return;
+  openingsHome();
+}
+
+// ---------------- boot ----------------
+for (const b of document.querySelectorAll('.langbar [data-l]')) b.onclick = () => setLang(b.dataset.l, true);
+setLang(LS.get('coach:lang', null) || (/^ru|^uk|^be|^kk|^az/i.test(navigator.language || '') ? 'ru' : 'en'));
+const last = LS.get('coach:last', '');
+if (last && LS.get(key(last), null)) { S = load(last); home(); } else startScreen();
+}
