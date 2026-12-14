@@ -756,7 +756,7 @@ function t3Panel(t, pan) {
   const tile = e => {
     const hl = {}; if (e.played) { hl[e.played.slice(0, 2)] = 'from'; hl[e.played.slice(2, 4)] = 'bad'; }
     const arrows = (C.story(e).arrows || []).filter(a => a.c !== 'best');
-    return `<div class="t3c"><button class="t3x" data-id="${esc(e.id)}" aria-label="${L('Решить эту позицию', 'Solve this position')}">${boardHTML(e.fen, { small: true, flip: e.color === 'b', hl, arrows })}</button>
+    return `<div class="t3c"><div class="t3x" role="button" tabindex="0" data-id="${esc(e.id)}" aria-label="${L('Решить эту позицию', 'Solve this position')}">${boardHTML(e.fen, { small: true, flip: e.color === 'b', hl, arrows })}</div>
       <small>${esc(e.opponent || '')} · ${esc(fmtDate(e.date))} · ${L('ход', 'move')} ${e.moveNo}${safeUrl(e.url) ? ` · <a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${L('партия', 'game')}</a>` : ''}</small></div>`;
   };
   pan.innerHTML = `${ruleHero(t.rule, true)}
@@ -768,7 +768,9 @@ function t3Panel(t, pan) {
   page();
   more.onclick = page;
   pan.querySelector('[data-k=train]').onclick = () => trainList(list, t.title);
-  grid.onclick = ev => { const b = ev.target.closest('.t3x'); if (!b) return; const e = list.find(x => x.id === b.dataset.id); if (e) trainList([e], t.title); };
+  const pick = b => { const e = b && list.find(x => x.id === b.dataset.id); if (e) trainList([e], t.title); };
+  grid.onclick = ev => pick(ev.target.closest('.t3x'));
+  grid.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { const b = ev.target.closest('.t3x'); if (b) { ev.preventDefault(); pick(b); } } };
 }
 // a lesson from a chosen list of positions (one pattern, or one position)
 function trainList(list, title) {
