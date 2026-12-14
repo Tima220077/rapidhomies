@@ -1357,7 +1357,9 @@ async function runPuzzle(P) {
     const why = st.lines0 ? C.whyBest(P.fen, st.lines0, P.whyCtx || {}) : [];
     const pi = lines && lines[0] ? C.puzzleInfo(P.fen, lines[0].pv, lines[0].mate, P.whyCtx && P.whyCtx.prevFen, P.prev) : null;
     if (P.steps > 1 || st.played.length > 1) say(st.firstOk ? L('<b>Отлично, вся комбинация найдена!</b>', '<b>Great, you found the whole sequence!</b>') : L('Комбинация показана до конца.', 'The whole sequence is shown.'), st.firstOk ? 'ok' : 'mid');
-    const hint2 = `<p class="muted small">${L('Доска свободна: ходи сам за обе стороны, ◀ ▶ — шаг по линии, под доской — оценка Stockfish.', 'The board is free: move for both sides, ◀ ▶ step through the line, Stockfish evaluates live.')}</p>`;
+    // phone focus mode: the board keeps its size and place; the free analysis board opens only on request
+    const phone = document.body.classList.contains('focus') && matchMedia('(max-width:700px)').matches;
+    const hint2 = phone ? '' : `<p class="muted small">${L('Доска свободна: ходи сам за обе стороны, ◀ ▶ — шаг по линии, под доской — оценка Stockfish.', 'The board is free: move for both sides, ◀ ▶ step through the line, Stockfish evaluates live.')}</p>`;
     const moreHTML = `<details class="more"><summary>${L('Подробнее', 'More')}</summary>
         ${lines && lines[0] ? detailHTML(lines[0]) : ''}
         ${why.length ? `<ul class="whyl">${why.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
@@ -1366,13 +1368,14 @@ async function runPuzzle(P) {
         ${hint2}
         ${note ? `<p class="muted small">${note}</p>` : ''}</details>`;
     if ($('#msg')) $('#msg').style.display = 'none';
-    const rule = P.compact && P.rule ? P.rule() : '';
+    const rule = P.compact && P.rule && !(phone && $('.lesson > .rulehero')) ? P.rule() : '';
     if (rule && $('.lesson > .rulehero')) $('.lesson > .rulehero').remove(); // the rule moves down into the answer, first
     $('#after').innerHTML = `<div class="explain compact">
       ${rule ? ruleHero(rule) : ''}
       <p class="verdict">${first ? '✅ ' : ''}${P.oppView ? L('Сильнейший ход соперника', "Opponent's strongest move") : L('Лучший ход', 'Best move')}: <b>${esc(SN(bestSan))}</b></p>
       ${lines && lines[0] ? resultHTML(lines[0]) : ''}
       <button class="btn big" id="next">${P.nextLabel}</button>
+      ${phone ? `<button class="btn ghost xpbtn" id="xpo">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button>` : ''}
       ${moreHTML}</div>`;
     rerender = null;
     $('#next').onclick = () => P.onNext();
@@ -1380,7 +1383,12 @@ async function runPuzzle(P) {
     // the board turns into a free analysis board: continue the game yourself, step the best line, live Stockfish
     const solved = !st.shown && st.played.length;
     const xline = solved ? st.played.slice() : (lines && lines[0] ? lines[0].pv.slice(0, 10) : st.played.slice());
-    xpOpen({ fen: P.fen, flip: P.flip, me: new Chess(P.fen).turn(), lastMove: P.prev, line: xline, at: solved ? st.played.length : 0 });
+    const openXp = () => xpOpen({ fen: P.fen, flip: P.flip, me: new Chess(P.fen).turn(), lastMove: P.prev, line: xline, at: solved ? st.played.length : 0 });
+    if (!phone) openXp();
+    else if ($('#xpo')) $('#xpo').onclick = () => {
+      if (XP) { xpClose(); $('#xpo').textContent = '🔍 ' + L('Разобрать на доске', 'Explore on the board'); return; }
+      openXp(); $('#xpo').textContent = '✕ ' + L('Закрыть разбор', 'Close');
+    };
     $('#next').focus({ preventScroll: true });
     bumpStreak();
   }
