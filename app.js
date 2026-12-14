@@ -749,28 +749,22 @@ function topThree() {
   T3C = { k: ck, v };
   return v;
 }
-// every position of one repeated mistake: the rule, a button to train it, and small boards (tap one to solve it)
+// every position of one repeated mistake: the rule, a button to train it, and a clean list (tap a row to solve it).
+// No mini boards here: on a phone they were tiny and their captions overlapped.
 function t3Panel(t, pan) {
   const list = lessonEvents(true).filter(t.pred).sort((a, b) => b.date - a.date);
   let shown = 0;
-  const tile = e => {
-    const hl = {}; if (e.played) { hl[e.played.slice(0, 2)] = 'from'; hl[e.played.slice(2, 4)] = 'bad'; }
-    const arrows = (C.story(e).arrows || []).filter(a => a.c !== 'best');
-    return `<div class="t3c"><div class="t3x" role="button" tabindex="0" data-id="${esc(e.id)}" aria-label="${L('Решить эту позицию', 'Solve this position')}">${boardHTML(e.fen, { small: true, flip: e.color === 'b', hl, arrows })}</div>
-      <small>${esc(e.opponent || '')} · ${esc(fmtDate(e.date))} · ${L('ход', 'move')} ${e.moveNo}${safeUrl(e.url) ? ` · <a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${L('партия', 'game')}</a>` : ''}</small></div>`;
-  };
+  const row = (e, i) => `<li class="t3r"><button class="t3go" data-id="${esc(e.id)}"><span class="t3n">${i + 1}</span><span class="t3o">vs ${esc(e.opponent || '?')}<small>${esc(fmtDate(e.date))} · ${L('ход', 'move')} ${e.moveNo} · ${e.color === 'w' ? L('белые', 'White') : L('чёрные', 'Black')}</small></span><span class="t3s">${L('Решить', 'Solve')} ›</span></button>${safeUrl(e.url) ? `<a class="t3l" href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener" title="${L('Открыть партию', 'Open the game')}">${L('партия', 'game')} ↗</a>` : ''}</li>`;
   pan.innerHTML = `${ruleHero(t.rule, true)}
-    <button class="btn" data-k="train">${L(`▶ Тренировать эту ошибку`, '▶ Train this mistake')}</button>
-    <p class="muted small">${L(`Все ${list.length} ${C.plural(list.length, 'позиция', 'позиции', 'позиций')}. Красная стрелка — твой ход, жёлтая — ответ соперника. Нажми на доску, чтобы решить.`, `All ${list.length} positions. Red arrow: your move, amber: the reply. Tap a board to solve it.`)}</p>
-    <div class="t3grid"></div><button class="btn ghost" data-k="more" hidden>${L('Показать ещё', 'Show more')}</button>`;
-  const grid = pan.querySelector('.t3grid'), more = pan.querySelector('[data-k=more]');
-  const page = () => { grid.insertAdjacentHTML('beforeend', list.slice(shown, shown + 12).map(tile).join('')); shown = Math.min(list.length, shown + 12); more.hidden = shown >= list.length; };
+    <button class="btn" data-k="train">${L('▶ Тренировать эту ошибку', '▶ Train this mistake')}</button>
+    <p class="muted small">${L(`Позиций: ${list.length}. Нажми на любую, чтобы решить.`, `${list.length} positions. Tap one to solve it.`)}</p>
+    <ol class="t3list"></ol><button class="btn ghost" data-k="more" hidden>${L('Показать ещё', 'Show more')}</button>`;
+  const ol = pan.querySelector('.t3list'), more = pan.querySelector('[data-k=more]');
+  const page = () => { ol.insertAdjacentHTML('beforeend', list.slice(shown, shown + 10).map((e, k) => row(e, shown + k)).join('')); shown = Math.min(list.length, shown + 10); more.hidden = shown >= list.length; };
   page();
   more.onclick = page;
   pan.querySelector('[data-k=train]').onclick = () => trainList(list, t.title);
-  const pick = b => { const e = b && list.find(x => x.id === b.dataset.id); if (e) trainList([e], t.title); };
-  grid.onclick = ev => pick(ev.target.closest('.t3x'));
-  grid.onkeydown = ev => { if (ev.key === 'Enter' || ev.key === ' ') { const b = ev.target.closest('.t3x'); if (b) { ev.preventDefault(); pick(b); } } };
+  ol.onclick = ev => { const b = ev.target.closest('.t3go'); const e = b && list.find(x => x.id === b.dataset.id); if (e) trainList([e], t.title); };
 }
 // a lesson from a chosen list of positions (one pattern, or one position)
 function trainList(list, title) {
@@ -906,18 +900,30 @@ function seeStep(e, day, m) {
     const tag = x.mv.captured ? ` — <b class="${mine ? 'pos' : 'neg'}">${mine ? L('забираешь', 'you take') : L('забирает', 'takes')} ${ACC_()[x.mv.captured]}</b>` : '';
     return `<li class="${mine ? 'me' : 'opp'}"><b>${mine ? L('ты', 'you') : L('соперник', 'opponent')}:</b> ${esc(SN(x.mv.san))}${tag}</li>`;
   };
-  async function play() {
+  // shown one thing at a time: first the mistake and the rule alone (time to read), then the board, then the rest
+  const introText = (m.w || '') + ' ' + (rule || '');
+  const readMs = Math.max(2500, Math.min(6000, 1500 + introText.length * 40));
+  const hold = ms => new Promise(r => {
+    const sec = $('#see'); let done = false;
+    const go = () => { if (done) return; done = true; clearTimeout(tm); sec.removeEventListener('click', go); r(); };
+    const tm = setTimeout(go, ms); sec.addEventListener('click', go);
+  });
+  async function play(first) {
+    const sec = $('#see');
     const hl0 = e.prev ? { [e.prev.slice(0, 2)]: 'last', [e.prev.slice(2, 4)]: 'last' } : {};
     draw(e.fen, { hl: hl0 }); setBar(evB, flip);
     $('#txt').innerHTML = ''; $('#nx').disabled = true; $('#again').disabled = true;
-    await sleep(700); if (!alive()) return;
+    sec.classList.remove('st2');
+    if (first) { await hold(readMs); if (!alive()) return; sec.classList.remove('st0'); sec.classList.add('st1'); await sleep(1100); }
+    else await sleep(700);
+    if (!alive()) return;
     if (!lossy) {
       draw(e.fen, { arrows: [{ uci: e.played, c: 'bad' }], hl: { [e.played.slice(0, 2)]: 'from', [e.played.slice(2, 4)]: 'bad' } });
       $('#txt').innerHTML = `${resultCard()}${why ? `<p class="whyline">${esc(why)}</p>` : ''}`;
     } else {
       await slideMove(e.played, $('#bd'), 900); if (!alive()) return;
       draw(fen1, { hl: { [e.played.slice(0, 2)]: 'from', [e.played.slice(2, 4)]: 'bad' }, arrows: [{ uci: e.played, c: 'bad' }] }); setBar(evA, flip);
-      const items = [];
+      const items = myMv ? [seqItem({ mv: myMv })] : [];
       const box = () => `<ol class="seq">${items.join('')}</ol>`;
       $('#txt').innerHTML = box();
       for (const x of line) {
@@ -930,7 +936,8 @@ function seeStep(e, day, m) {
       await sleep(300); if (!alive()) return;
       $('#txt').innerHTML = `${resultCard()}${why ? `<p class="whyline">${esc(why)}</p>` : ''}<details class="more"><summary>${L('Ходы', 'Moves')}</summary>${box()}</details>`;
     }
-    $('#nx').disabled = false; $('#again').disabled = false;
+    await sleep(500); if (!alive()) return;
+    $('#nx').disabled = false; $('#again').disabled = false; sec.classList.add('st2');
     $('#nx').focus({ preventScroll: true });
   }
   const gameLine = () => [e.played, ...line.map(x => x.mv.from + x.mv.to + (x.mv.promotion || ''))];
@@ -941,22 +948,22 @@ function seeStep(e, day, m) {
   }
   shell(`<header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
     <div class="dots">${Array.from({ length: day.ids.length }, (_, i) => `<span class="${i < day.idx ? 'on' : i === day.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
-  <section class="band lesson" id="see">
-    ${rule ? ruleHero(rule) : ''}
+  <section class="band lesson st0" id="see">
+    <div class="intro">${m.w ? `<p class="introk">${L('Твоя ошибка', 'Your mistake')}</p><h2 class="introt">${esc(m.w)}</h2>` : ''}
+    ${rule ? ruleHero(rule) : ''}<div class="holdbar" style="--d:${readMs}ms"><i></i></div></div>
     <div class="play"><div class="pcol"><div class="bwrap">${EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
       <div class="side">
-        ${m.w ? `<p class="pill pat">${esc(m.w)}</p>` : ''}
         <p class="meta">${L(`Ты — <b>${sideRu}</b> · ход ${e.moveNo}`, `You are <b>${sideEn}</b> · move ${e.moveNo}`)}${wpBefore != null ? ` · ${esc(chanceWord(wpBefore))}` : ''}<br><span class="muted small">vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}</span></p>
         <div id="txt" class="seetxt" aria-live="polite"></div>
         <div class="row"><button class="btn ghost" id="again" title="${L('Показать ещё раз', 'Show again')}">↺</button><button class="btn ghost" id="xpb" title="${L('Разобрать самому', 'Explore yourself')}">🔍</button><button class="btn big" id="nx">${L('Найди ход лучше →', 'Find a better move →')}</button></div></div></div>
   </section>`, null);
   cardToken = token;
   $('#back').onclick = () => home();
-  $('#again').onclick = () => { if (XP) { xpClose(); $('#xpb').textContent = '🔍'; } play(); };
+  $('#again').onclick = () => { if (XP) { xpClose(); $('#xpb').textContent = '🔍'; } play(false); };
   $('#xpb').onclick = explore;
   $('#nx').onclick = () => { day.seen[e.id] = 1; save(); card(); };
   day.seen = day.seen || {};
-  play();
+  play(true);
 }
 const chanceWord = wp => wp >= 85 ? L('ты выигрываешь', 'you are winning') : wp >= 62 ? L('у тебя лучше', 'you are better') : wp >= 38 ? L('примерно равно', 'about equal') : wp >= 15 ? L('у тебя хуже', 'you are worse') : L('ты проигрываешь', 'you are losing');
 const gainRu = n => n >= 8 ? L('выигрыш ферзя', 'winning a queen') : n >= 5 ? L('выигрыш ладьи', 'winning a rook') : n >= 3 ? L('выигрыш фигуры', 'winning a piece') : n === 2 ? L('выигрыш двух пешек', 'winning two pawns') : L('выигрыш пешки', 'winning a pawn');
