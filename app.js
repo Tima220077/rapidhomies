@@ -491,8 +491,10 @@ function home(note) {
   const cw = dna.byColor.w, cb = dna.byColor.b;
   const pc = x => Math.round((x[1] / x[0]) * 100);
   const nGames = Object.keys(S.games).length;
-  const unseen = unseenCount();
-  const pool = lessonEvents(true).length;
+  const allPos = lessonEvents(true);
+  const minePos = T3.length ? allPos.filter(e => T3.some(x => x.pred(e))) : allPos;
+  const usePos = minePos.length >= 4 ? minePos : allPos;
+  const pool = usePos.length, unseen = usePos.filter(e => !(S.cards || {})[e.id]).length;
 
   const inSet = new Set([...((S.day && S.day.ids) || []), ...((S.extra && S.extra.ids) || [])]);
   const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => byStrong(a, b) || b.drop - a.drop)[0];
@@ -525,7 +527,7 @@ function home(note) {
   </section>
   ${pool ? `<section class="band"><div class="card train">
     <h2 class="h">${L('Тренируй свои ошибки', 'Train your mistakes')}</h2>
-    <p class="muted small">${T3.length ? L(`Задачи из твоих партий на ${T3.length === 1 ? 'твою главную ошибку' : `твои ${T3.length} ошибки`}. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games on your ${T3.length === 1 ? 'main mistake' : T3.length + ' mistakes'}. New positions: ${unseen} of ${pool}.`) : L(`Задачи из твоих партий. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games. New positions: ${unseen} of ${pool}.`)}</p>
+    <p class="muted small">${T3.length && usePos === minePos ? L(`Задачи из твоих партий на ${T3.length === 1 ? 'твою главную ошибку' : `твои ${T3.length} ошибки`}. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games on your ${T3.length === 1 ? 'main mistake' : T3.length + ' mistakes'}. New positions: ${unseen} of ${pool}.`) : L(`Задачи из твоих партий. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games. New positions: ${unseen} of ${pool}.`)}</p>
     <button class="btn big" id="more">${unseen ? L('▶ Тренировать мои ошибки', '▶ Train my mistakes') : L('▶ Повторить трудные позиции', '▶ Repeat the hard positions')}</button>
   </div></section>` : ''}
   <section class="band"><details class="card moreall"><summary>${L('Ещё', 'More')}</summary>
