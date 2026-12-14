@@ -316,6 +316,7 @@ function shell(inner, redraw) {
   xpClose();
   screenTok++; cardToken = null; // any engine search for the old screen is now stale
   app.innerHTML = inner;
+  document.body.classList.toggle('focus', /class="band lesson"/.test(inner) && !/topnav/.test(inner)); // phone: lesson/puzzle gets the whole screen
   rerender = redraw || null;
   window.scrollTo(0, 0);
 }
