@@ -890,7 +890,7 @@ function seeStep(e, day, m) {
   const resultCard = () => {
     if (!lossy) {
       const g = e.myMate > 0 ? L('мат', 'mate') : e.bestGain >= 1 ? gainRu(e.bestGain) : L('большой перевес', 'a big advantage');
-      return `<p class="losscard up">${L('Здесь был ход, который давал', 'There was a move here that gave you')} <b>${esc(g)}</b>.</p>`;
+      return `<p class="losscard up"><span>${L('Здесь был ход, который давал', 'There was a move here that gave you')} <b>${esc(g)}</b>.</span></p>`;
     }
     if (e.theirMate > 0) return `<p class="losscard down">${L(`Итог: тебе ставят мат за ${e.theirMate} ${C.plural(e.theirMate, 'ход', 'хода', 'ходов')}.`, `Result: you get mated in ${e.theirMate}.`)}</p>`;
     return `<p class="losscard down">${T.lost[0] ? `<span class="pc ${me}${T.lost.slice().sort((a, b) => PV_[b] - PV_[a])[0]} lossic"></span>` : ''}<span>${L('Итог', 'Result')}: ${esc(lossWords(T))}</span></p>`;
