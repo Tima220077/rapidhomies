@@ -9,13 +9,14 @@ service cloud.firestore {
     function validUser() {
       let d = request.resource.data;
       return d.keys().hasOnly(['name', 'photo', 'provider', 'createdAt', 'lastSeen', 'lastDay', 'streak', 'best',
-                               'solved', 'firstTry', 'sessions', 'days', 'chess', 'lang', 'tz', 'push', 'platform', 'installed'])
+                               'solved', 'firstTry', 'sessions', 'days', 'chess', 'lang', 'tz', 'push', 'platform', 'installed', 'pos'])
         && (!('streak' in d) || (d.streak is int && d.streak >= 0 && d.streak < 100000))
         && (!('best' in d) || (d.best is int && d.best >= 0 && d.best < 100000))
         && (!('solved' in d) || (d.solved is int && d.solved >= 0))
         && (!('name' in d) || (d.name is string && d.name.size() <= 80))
         && (!('chess' in d) || d.chess == null || (d.chess is string && d.chess.size() <= 60))
         && (!('days' in d) || (d.days is map && d.days.size() <= 120))
+        && (!('pos' in d) || (d.pos is map && d.pos.size() <= 4000))
         && (!('push' in d) || (d.push is map && (!('tokens' in d.push) || (d.push.tokens is list && d.push.tokens.size() <= 10))));
     }
     match /users/{uid} {
