@@ -464,7 +464,7 @@ async function runAnalysis(list, noHome) {
 // ---------------- lesson pool ----------------
 function lessonEvents(all) { return allEvents().filter(e => (all || e.cat !== 'other') && e.best); }
 function rankedCats() { return C.buildDNA(summaries()).ranked.filter(x => x.cat !== 'convert' && x.cat !== 'time').map(x => x.cat); }
-function unseenCount() { const seen = S.cards || {}; return lessonEvents(true).filter(e => !seen[e.id]).length; }
+function unseenCount() { return lessonEvents(true).filter(e => !usedPos(e.id)).length; }
 
 // ---------------- home (Chess DNA + lesson + progress) ----------------
 function tcLine() {
@@ -497,7 +497,7 @@ function home(note) {
   const allPos = lessonEvents(true);
   const minePos = T3.length ? allPos.filter(e => T3.some(x => x.pred(e))) : allPos;
   const usePos = minePos.length >= 4 ? minePos : allPos;
-  const pool = usePos.length, unseen = usePos.filter(e => !(S.cards || {})[e.id]).length;
+  const pool = usePos.length, unseen = usePos.filter(e => !usedPos(e.id)).length;
 
   const inSet = new Set([...((S.day && S.day.ids) || []), ...((S.extra && S.extra.ids) || [])]);
   const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => byStrong(a, b) || b.drop - a.drop)[0];
@@ -522,7 +522,7 @@ function home(note) {
         <ol class="top3">${T3.map((t, i) => `<li><button class="t3b" data-i="${i}" aria-expanded="false"><span class="t3t">${esc(t.title)}</span><small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small><span class="chev" aria-hidden="true">›</span></button><div class="t3p" hidden></div></li>`).join('')}</ol>
         <p class="muted small">${L(`Урок: ${Math.min(6, T3.length * 2)} позиций из твоих партий. Сначала смотришь, как ошибся, потом сам находишь ход лучше.`, `Lesson: ${Math.min(6, T3.length * 2)} positions from your games. First you watch the mistake, then you find a better move.`)}</p>`
       : `<h2>${L('Повторяющейся ошибки пока не видно', 'No repeating mistake yet')}</h2><p class="big">${L('Уроки всё равно будут: из позиций, где ты ошибался.', 'You still get lessons from the positions where you went wrong.')}</p>`}
-      ${evs.length ? `<button class="btn big" id="go">${doneToday ? L('Урок пройден ✓ Повторить?', 'Lesson done ✓ Practise again?') : L('▶ Начать урок · 4 мин', '▶ Start the lesson · 4 min')}</button>` : `<p class="muted">${L('Позиций для урока пока нет: нужно больше партий.', 'No lesson positions yet: more games are needed.')}</p>`}
+      ${evs.length ? `<button class="btn big" id="go">${doneToday ? L('Урок пройден ✓ Ещё урок', 'Lesson done ✓ Another lesson') : L('▶ Начать урок · 4 мин', '▶ Start the lesson · 4 min')}</button>` : `<p class="muted">${L('Позиций для урока пока нет: нужно больше партий.', 'No lesson positions yet: more games are needed.')}</p>`}
       ${top ? `<details class="more"><summary>${L('Почему так и пример', 'Why, and an example')}</summary>
         <p>${esc(C.CATS[top.cat].what)}</p><p class="ev">${evidence(top, dna)}</p>
         ${ex ? exampleBlock(ex) : ''}${whyHTML(why)}</details>` : ''}
@@ -790,10 +790,55 @@ function t3Panel(t, pan) {
   pan.querySelector('[data-k=train]').onclick = () => trainList(list, t.title);
   ol.onclick = ev => { const b = ev.target.closest('.t3go'); const e = b && list.find(x => x.id === b.dataset.id); if (e) trainList([e], t.title); };
 }
+// ---------------- positions already done never come back while new ones are left ----------------
+// seen: the position was shown; a card: it was answered. A wrong answer comes back only after the new ones run out.
+function usedPos(id) { return !!((S.seen && S.seen[id]) || S.cards[id]); }
+function wrongPos(id) { const c = S.cards[id]; return !!c && (c.lastOk === false || (c.lastOk === undefined && c.ok < c.n)); }
+function posState(id) { return S.cards[id] ? (wrongPos(id) ? 'w' : 'k') : 's'; }
+function lastTouch(id) { return (S.cards[id] && S.cards[id].last) || (S.seen && S.seen[id]) || ''; }
+function markSeen(id) {
+  S.seen = S.seen || {};
+  if (!S.seen[id]) S.seen[id] = today();
+  if (window.RHA && window.RHA.markPos) window.RHA.markPos(id, S.seen[id], posState(id));
+}
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+// what this account did on another device (signed in): merge it in
+function mergeRemotePos(map) {
+  if (!S || !map || !window.RHA || !window.RHA.posKey) return;
+  let ch = false;
+  S.seen = S.seen || {};
+  for (const e of allEvents()) {
+    const v = map[window.RHA.posKey(e.id)]; if (!v) continue;
+    const [d, st] = String(v).split('|');
+    if (!d) continue;
+    if (!S.seen[e.id]) { S.seen[e.id] = d; ch = true; }
+    if (!S.cards[e.id] && (st === 'w' || st === 'k')) {
+      S.cards[e.id] = st === 'w' ? { box: 1, n: 1, ok: 0, due: addDays(d, 1), last: d, lastOk: false } : { box: 2, n: 1, ok: 1, due: addDays(d, 3), last: d, lastOk: true };
+      ch = true;
+    }
+  }
+  if (ch) save();
+}
+function syncPos() { if (window.RHA && window.RHA.pos) mergeRemotePos(window.RHA.pos()); }
+function pushAllPos() {
+  if (!S || !window.RHA || !window.RHA.markPos) return;
+  const ids = new Set([...Object.keys(S.seen || {}), ...Object.keys(S.cards || {})]);
+  for (const id of ids) window.RHA.markPos(id, (S.seen && S.seen[id]) || lastTouch(id) || today(), posState(id));
+}
+window.addEventListener('rh:pos', ev => mergeRemotePos(ev.detail));
+window.addEventListener('rh:user', () => { syncPos(); pushAllPos(); });
+// new first, then ones you got wrong (not twice the same day), then the rest, the longest ago first, in a new order
+function freshFirst(list) {
+  const t = today(), ord = (a, b) => byStrong(a, b) || info(a).score - info(b).score;
+  const fresh = list.filter(e => !usedPos(e.id)).sort(ord);
+  const wrong = list.filter(e => usedPos(e.id) && wrongPos(e.id) && lastTouch(e.id) < t).sort((a, b) => lastTouch(a.id) < lastTouch(b.id) ? -1 : 1);
+  const rest = shuffle(list.filter(e => !fresh.includes(e) && !wrong.includes(e))).sort((a, b) => lastTouch(a.id) < lastTouch(b.id) ? -1 : lastTouch(a.id) > lastTouch(b.id) ? 1 : 0);
+  return fresh.concat(wrong, rest);
+}
 // a lesson from a chosen list of positions (one pattern, or one position)
 function trainList(list, title) {
-  const seen = S.cards || {};
-  const pick = list.slice().sort((a, b) => (!!seen[a.id] - !!seen[b.id]) || byStrong(a, b) || info(a).score - info(b).score).slice(0, 6);
+  syncPos();
+  const pick = freshFirst(list).slice(0, 6);
   const k = pick.findIndex(strong); if (k > 0) pick.unshift(pick.splice(k, 1)[0]);
   if (!pick.length) return;
   const ids = pick.map(e => e.id);
@@ -806,24 +851,33 @@ function pickSet(evs, exclude) {
   const byId = Object.fromEntries(evs.map(e => [e.id, e]));
   const T = topThree();
   const tag = e => { const x = T.find(x => x.pred(e)); return x ? x.title : ''; };
-  const seen = id => !!S.cards[id] || exclude.has(id);
+  const fresh = e => !usedPos(e.id) && !exclude.has(e.id);
+  const ord = (a, b) => byStrong(a, b) || info(a).score - info(b).score || b.date - a.date;
   const ids = [], meta = {};
   const add = e => { if (!e || ids.includes(e.id)) return false; ids.push(e.id); meta[e.id] = { tier: info(e).tier, w: tag(e) }; return true; };
-  // reviews first (max 2): spaced repetition of positions you got wrong
-  const due = Object.entries(S.cards).filter(([id, c]) => byId[id] && c.due <= t && !exclude.has(id)).sort((a, b) => a[1].due < b[1].due ? -1 : 1).slice(0, 2);
-  for (const [id] of due) add(byId[id]);
-  // 2 positions for each of the 3 mistakes, interleaved (A B C A B C): mixing kinds teaches to tell them apart
-  const pools = T.map(x => evs.filter(e => x.pred(e) && !seen(e.id)).sort((a, b) => byStrong(a, b) || info(a).score - info(b).score || b.date - a.date));
+  // 1) only positions you have not seen: 2 for each of the 3 mistakes, interleaved (A B C A B C)
+  const pools = T.map(x => evs.filter(e => x.pred(e) && fresh(e)).sort(ord));
   for (let round = 0; round < 2; round++) pools.forEach(p => add(p.find(e => !ids.includes(e.id))));
-  for (const e of evs.filter(e => !seen(e.id)).sort((a, b) => byStrong(a, b) || info(a).score - info(b).score)) { if (ids.length >= 6) break; add(e); }
-  if (ids.length < 4) for (const [id] of Object.entries(S.cards).filter(([id]) => byId[id]).sort((a, b) => a[1].box - b[1].box)) { if (ids.length >= 4) break; add(byId[id]); }
-  // the lesson opens on a clear example (a review may come later in the set)
+  for (const e of evs.filter(fresh).sort(ord)) { if (ids.length >= 6) break; add(e); }
+  // 2) new ones ran out: the positions you got wrong come back (never the same day)
+  if (ids.length < 6) {
+    const back = evs.filter(e => !ids.includes(e.id) && !exclude.has(e.id) && wrongPos(e.id) && lastTouch(e.id) < t)
+      .sort((a, b) => (S.cards[a.id].due || '') < (S.cards[b.id].due || '') ? -1 : 1);
+    for (const e of back) { if (ids.length >= 6) break; add(e); }
+  }
+  // 3) everything is done: old ones, the longest ago first, in a new order each time
+  if (ids.length < 4) {
+    const old = shuffle(evs.filter(e => !ids.includes(e.id) && !exclude.has(e.id))).sort((a, b) => lastTouch(a.id) < lastTouch(b.id) ? -1 : lastTouch(a.id) > lastTouch(b.id) ? 1 : 0);
+    for (const e of old) { if (ids.length >= 4) break; add(e); }
+  }
+  // the lesson opens on a clear example
   const k = ids.findIndex(id => byId[id] && strong(byId[id])); if (k > 0) ids.unshift(ids.splice(k, 1)[0]);
   return { ids, meta };
 }
 function buildDay() {
   const t = today();
   if (S.day && S.day.date === t && S.day.ids.length && S.day.meta) return S.day;
+  syncPos();
   const { ids, meta } = pickSet(lessonEvents(true), new Set());
   S.day = { date: t, ids, meta, idx: 0, first: 0, finished: false };
   save();
@@ -831,6 +885,7 @@ function buildDay() {
 }
 function buildExtra() {
   const exclude = new Set([...(S.day && S.day.date === today() ? S.day.ids : []), ...(S.extra ? S.extra.ids : [])]);
+  syncPos();
   const T = topThree(), all = lessonEvents(true);
   const mine = T.length ? all.filter(e => T.some(x => x.pred(e))) : all;
   let { ids, meta } = pickSet(mine, exclude);
@@ -843,7 +898,8 @@ function buildExtra() {
 function lesson() {
   S.mode = 'day';
   const day = buildDay();
-  if (day.finished || day.idx >= day.ids.length) { day.idx = 0; day.first = 0; day.finished = false; }
+  // today's lesson is done: the next one is made of positions you have not seen, never the same set again
+  if (day.finished || day.idx >= day.ids.length) return extraLesson();
   card();
 }
 function extraLesson() {
@@ -858,6 +914,7 @@ function card() {
   const evs = Object.fromEntries(allEvents().map(e => [e.id, e]));
   const e = evs[day.ids[day.idx]];
   if (!e) { day.idx++; return day.idx < day.ids.length ? card() : finish(); }
+  if (!(S.seen && S.seen[e.id])) { markSeen(e.id); save(); }
   const m = (day.meta && day.meta[e.id]) || { tier: info(e).tier };
   const review = S.cards[e.id] && S.cards[e.id].last && S.cards[e.id].last < today();
   // 1) WATCH: the board replays your mistake by itself (skipped for reviews: then you recall it yourself)
@@ -884,13 +941,12 @@ function card() {
       if (first) day.first++;
       // a second try on the same day is practice: it must not move the review schedule
       if (c.last === today()) { save(); return L('Повтор для практики.', 'Practice run.'); }
-      c.n++; if (ok) c.ok++;
+      c.n++; if (ok) c.ok++; c.lastOk = !!first;
       c.box = first ? Math.min(4, c.box + 1) : ok ? Math.max(1, c.box) : 1;
       c.due = addDays(today(), BOX_DAYS[c.box]); c.last = today(); S.cards[e.id] = c;
-      save();
-      const d = BOX_DAYS[c.box], dd = L(`через ${d} ${C.plural(d, 'день', 'дня', 'дней')}`, `in ${d} ${d === 1 ? 'day' : 'days'}`);
-      return first ? L(`Вернётся ${dd}.`, `Comes back ${dd}.`)
-        : L(`Вернётся ${dd}.`, `Comes back ${dd}.`);
+      markSeen(e.id); save();
+      return first ? L('Решено ✓ Эта позиция больше не попадётся.', 'Solved ✓ You will not get this one again.')
+        : L('Вернётся позже, когда новые закончатся.', 'Comes back later, after the new ones.');
     },
     nextLabel: day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить урок', 'Finish the lesson'),
     onNext: () => { day.idx++; save(); day.idx < day.ids.length ? card() : finish(); },
