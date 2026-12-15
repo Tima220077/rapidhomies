@@ -887,7 +887,9 @@ function buildExtra() {
   const exclude = new Set([...(S.day && S.day.date === today() ? S.day.ids : []), ...(S.extra ? S.extra.ids : [])]);
   syncPos();
   const T = topThree(), all = lessonEvents(true);
-  const mine = T.length ? all.filter(e => T.some(x => x.pred(e))) : all;
+  let mine = T.length ? all.filter(e => T.some(x => x.pred(e))) : all;
+  // no new positions left on the 3 mistakes: take new ones from any mistake before repeating
+  if (!mine.some(e => !usedPos(e.id)) && all.some(e => !usedPos(e.id))) mine = all;
   let { ids, meta } = pickSet(mine, exclude);
   if (ids.length < 4) ({ ids, meta } = pickSet(mine, new Set()));
   if (ids.length < 4) ({ ids, meta } = pickSet(all, new Set()));
