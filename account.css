@@ -43,3 +43,6 @@
 @media (prefers-reduced-motion:reduce){.rh-sheet,.rh-back{animation:none}.rh-toast{transition:none}}
 /* phones and small tablets: the top bar gets its own row so it never covers the first line of a screen */
 @media (max-width:1100px){body:not(.focus) #app{padding-top:44px}}
+
+.rh-name{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:8px}
+@media (max-width:420px){.rh-name{display:none}}
