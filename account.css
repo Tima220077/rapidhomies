@@ -46,3 +46,5 @@
 
 .rh-name{max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding-right:8px}
 @media (max-width:420px){.rh-name{display:none}}
+
+.rh-hint{margin:-4px 0 0;text-align:center;font-size:13px;color:var(--muted,#6b6b6b)}
