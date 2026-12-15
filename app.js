@@ -839,10 +839,12 @@ function freshFirst(list) {
 function trainList(list, title) {
   syncPos();
   const pick = freshFirst(list).slice(0, 6);
-  const k = pick.findIndex(strong); if (k > 0) pick.unshift(pick.splice(k, 1)[0]);
+  // open on a clear example, but never put an old position before a new one
+  const nf = pick.filter(e => !usedPos(e.id)).length;
+  const k = pick.slice(0, nf || pick.length).findIndex(strong); if (k > 0) pick.unshift(pick.splice(k, 1)[0]);
   if (!pick.length) return;
   const ids = pick.map(e => e.id);
-  const meta = Object.fromEntries(pick.map(e => [e.id, { tier: info(e).tier, w: title || '' }]));
+  const meta = Object.fromEntries(pick.map(e => [e.id, { tier: info(e).tier, w: title || '', fresh: !usedPos(e.id) }]));
   S.extra = { date: today(), ids, meta, idx: 0, first: 0, finished: false, extra: true };
   S.mode = 'extra'; save(); card();
 }
@@ -854,11 +856,12 @@ function pickSet(evs, exclude) {
   const fresh = e => !usedPos(e.id) && !exclude.has(e.id);
   const ord = (a, b) => byStrong(a, b) || info(a).score - info(b).score || b.date - a.date;
   const ids = [], meta = {};
-  const add = e => { if (!e || ids.includes(e.id)) return false; ids.push(e.id); meta[e.id] = { tier: info(e).tier, w: tag(e) }; return true; };
+  const add = e => { if (!e || ids.includes(e.id)) return false; ids.push(e.id); meta[e.id] = { tier: info(e).tier, w: tag(e), fresh: !usedPos(e.id) }; return true; };
   // 1) only positions you have not seen: 2 for each of the 3 mistakes, interleaved (A B C A B C)
   const pools = T.map(x => evs.filter(e => x.pred(e) && fresh(e)).sort(ord));
   for (let round = 0; round < 2; round++) pools.forEach(p => add(p.find(e => !ids.includes(e.id))));
   for (const e of evs.filter(fresh).sort(ord)) { if (ids.length >= 6) break; add(e); }
+  const nFresh = ids.length;
   // 2) new ones ran out: the positions you got wrong come back (never the same day)
   if (ids.length < 6) {
     const back = evs.filter(e => !ids.includes(e.id) && !exclude.has(e.id) && wrongPos(e.id) && lastTouch(e.id) < t)
@@ -870,8 +873,8 @@ function pickSet(evs, exclude) {
     const old = shuffle(evs.filter(e => !ids.includes(e.id) && !exclude.has(e.id))).sort((a, b) => lastTouch(a.id) < lastTouch(b.id) ? -1 : lastTouch(a.id) > lastTouch(b.id) ? 1 : 0);
     for (const e of old) { if (ids.length >= 4) break; add(e); }
   }
-  // the lesson opens on a clear example
-  const k = ids.findIndex(id => byId[id] && strong(byId[id])); if (k > 0) ids.unshift(ids.splice(k, 1)[0]);
+  // the lesson opens on a clear example, but an old position never goes before a new one
+  const k = ids.slice(0, nFresh || ids.length).findIndex(id => byId[id] && strong(byId[id])); if (k > 0) ids.unshift(ids.splice(k, 1)[0]);
   return { ids, meta };
 }
 function buildDay() {
@@ -916,6 +919,11 @@ function card() {
   const evs = Object.fromEntries(allEvents().map(e => [e.id, e]));
   const e = evs[day.ids[day.idx]];
   if (!e) { day.idx++; return day.idx < day.ids.length ? card() : finish(); }
+  // picked as new, but you met it meanwhile elsewhere (training, another device): skip it
+  day.shown = day.shown || {};
+  const pm = day.meta && day.meta[e.id];
+  if (pm && pm.fresh && !day.shown[e.id] && usedPos(e.id)) { day.idx++; save(); return day.idx < day.ids.length ? card() : finish(); }
+  day.shown[e.id] = 1;
   if (!(S.seen && S.seen[e.id])) { markSeen(e.id); save(); }
   const m = (day.meta && day.meta[e.id]) || { tier: info(e).tier };
   const review = S.cards[e.id] && S.cards[e.id].last && S.cards[e.id].last < today();
