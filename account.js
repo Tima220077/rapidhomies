@@ -259,8 +259,8 @@ function openReal() {
   else if (IOS) location.href = 'x-safari-' + url;
   setTimeout(() => {
     if (document.hidden) return;
-    try { navigator.clipboard.writeText(url); } catch (e) {}
-    toast(T('Ссылка скопирована. Открой Safari или Chrome и вставь её.', 'Link copied. Open Safari or Chrome and paste it.'));
+    const menu = () => toast(T('Нажми ⋯ вверху → «Открыть в браузере».', 'Tap ⋯ at the top → Open in browser.'));
+    try { navigator.clipboard.writeText(url).then(() => toast(T('Ссылка скопирована. Открой Safari или Chrome и вставь её.', 'Link copied. Open Safari or Chrome and paste it.')), menu); } catch (e) { menu(); }
   }, 1500);
 }
 
@@ -394,7 +394,7 @@ function sheet(view, flag) {
     body = `<h2>${n ? T(`Сохрани серию: ${dayWord(n)}`, `Save your ${n}-day streak`) : T('Вход', 'Sign in')}</h2>
       <p class="rh-mute">${T('Серия и прогресс сохранятся и будут на телефоне и компьютере.', 'Your streak and progress are saved and follow you to any device.')}</p>
       ${INAPP ? `<button class="btn big" data-a="real">${IOS ? T('Открыть в Safari', 'Open in Safari') : T('Открыть в браузере', 'Open in the browser')}</button>
-      <p class="rh-hint">${T('Здесь Google-вход не работает. В браузере вход в одно касание, прогресс перенесу.', 'Google sign-in does not work here. In the browser it takes one tap.')}</p>` : `<button class="rh-g" data-a="google"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"/></svg>${T('Продолжить с Google', 'Continue with Google')}</button>
+      <p class="rh-hint">${T('Здесь Google-вход не работает. В браузере — в одно касание.', 'Google sign-in does not work here. In the browser it takes one tap.')}</p>` : `<button class="rh-g" data-a="google"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"/></svg>${T('Продолжить с Google', 'Continue with Google')}</button>
       <p class="rh-hint">${T('Нет аккаунта? Google создаст его сам.', 'No account? Google creates one for you.')}</p>`}
       <div class="rh-or"><span>${T('или почта', 'or email')}</span></div>
       <form class="rh-form" novalidate>
