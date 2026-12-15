@@ -163,10 +163,10 @@ function fillChess() { const i = document.querySelector('#u'); if (i && !i.value
 const ERR = {
   'auth/invalid-email': ['Проверь адрес почты.', 'Check the email address.'],
   'auth/missing-password': ['Введи пароль.', 'Enter a password.'],
-  'auth/user-not-found': ['Неверная почта или пароль.', 'Wrong email or password.'],
+  'auth/user-not-found': ['Такой почты нет. Нажми «Создать» или войди через Google.', 'No account with this email. Press "Create one" or use Google.'],
   'auth/wrong-password': ['Неверная почта или пароль.', 'Wrong email or password.'],
-  'auth/invalid-credential': ['Неверная почта или пароль.', 'Wrong email or password.'],
-  'auth/invalid-login-credentials': ['Неверная почта или пароль.', 'Wrong email or password.'],
+  'auth/invalid-credential': ['Неверная почта или пароль. Нет аккаунта? Нажми «Создать».', 'Wrong email or password. No account? Press "Create one".'],
+  'auth/invalid-login-credentials': ['Неверная почта или пароль. Нет аккаунта? Нажми «Создать».', 'Wrong email or password. No account? Press "Create one".'],
   'auth/email-already-in-use': ['Эта почта уже зарегистрирована. Нажми «Войти».', 'This email is already registered. Press "Sign in".'],
   'auth/weak-password': ['Пароль: минимум 6 символов.', 'Password: at least 6 characters.'],
   'auth/too-many-requests': ['Слишком много попыток. Подожди пару минут.', 'Too many tries. Wait a couple of minutes.'],
@@ -175,7 +175,7 @@ const ERR = {
   'auth/operation-not-allowed': ['Этот способ входа ещё не включён в Firebase.', 'This sign-in method is not enabled in Firebase yet.'],
   'auth/account-exists-with-different-credential': ['Эта почта уже вошла другим способом. Попробуй Google или пароль.', 'This email used another sign-in method. Try Google or the password.'],
 };
-const errText = e => { const m = ERR[e && e.code]; return m ? T(m[0], m[1]) : T('Не получилось. Попробуй ещё раз.', 'Something went wrong. Try again.'); };
+const errText = e => { const m = ERR[e && e.code]; return m ? T(m[0], m[1]) : T('Не получилось. Попробуй ещё раз.', 'Something went wrong. Try again.') + (e && e.code ? ` (${String(e.code).replace('auth/', '')})` : ''); };
 
 async function google() {
   await loadCore();
@@ -259,7 +259,8 @@ function pill() {
   if (!b) { b = document.createElement('button'); b.className = 'rh-pill'; b.onclick = () => sheet(); bar.prepend(b); }
   const face = user ? (user.photoURL ? `<img src="${esc(user.photoURL)}" alt="" referrerpolicy="no-referrer">` : `<span class="rh-av">${esc(((user.displayName || user.email || '?')[0] || '?').toUpperCase())}</span>`) : '';
   const fire = `<span class="rh-fire${n ? '' : ' off'}">🔥${n}</span>`;
-  b.innerHTML = user ? fire + face : ON ? (n ? fire : '') + `<span class="rh-in">${T('Войти', 'Sign in')}</span>` : fire;
+  const who = user ? `<span class="rh-name">${esc(String(user.displayName || (user.email || '').split('@')[0] || '').split(' ')[0].slice(0, 14))}</span>` : '';
+  b.innerHTML = user ? fire + face + who : ON ? (n ? fire : '') + `<span class="rh-in">${T('Войти', 'Sign in')}</span>` : fire;
   b.setAttribute('aria-label', user ? T(`Профиль, серия ${n}`, `Profile, streak ${n}`) : ON ? T('Войти', 'Sign in') : T(`Серия ${n}`, `Streak ${n}`));
 }
 
@@ -325,6 +326,7 @@ function sheet(view, flag) {
       <p class="rh-mute">${T('Серия и прогресс сохранятся и будут на телефоне и компьютере.', 'Your streak and progress are saved and follow you to any device.')}</p>
       ${INAPP ? `<p class="rh-warn">${T('Вход через Google не работает во встроенном браузере Instagram/Telegram. Открой сайт в Chrome или Safari, или войди по почте.', 'Google sign-in does not work inside the Instagram/Telegram browser. Open the site in Chrome or Safari, or use email.')}</p>` : ''}
       <button class="rh-g" data-a="google"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"/></svg>${T('Продолжить с Google', 'Continue with Google')}</button>
+      <p class="rh-hint">${T('Нет аккаунта? Google создаст его сам.', 'No account? Google creates one for you.')}</p>
       <div class="rh-or"><span>${T('или почта', 'or email')}</span></div>
       <form class="rh-form" novalidate>
         <input type="email" name="email" autocomplete="email" placeholder="${T('Почта', 'Email')}" required>
@@ -399,7 +401,7 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 if (standalone() && !LSg('rh:installed', false)) LSs('rh:installed', true);
 if (ON) {
   const start = () => loadCore().then(f => {
-    f.auth().getRedirectResult().catch(e => { toast(errText(e)); });
+    f.auth().getRedirectResult().then(r => { if (r && r.user) toast(T('Готово, ты вошёл ✓', 'Signed in ✓')); }).catch(e => { toast(errText(e)); });
     f.auth().onAuthStateChanged(u => { if (u && sheetOpen()) { close(); toast(T('Готово, ты вошёл ✓', 'Signed in ✓')); } onUser(u); });
   }).catch(e => console.warn('rh: firebase did not load', e));
   // after the page has drawn, so the first screen is not slower

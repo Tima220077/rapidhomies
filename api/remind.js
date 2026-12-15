@@ -1,19 +1,60 @@
 // Daily reminder (Vercel cron, see vercel.json) and a self-test for a signed-in user.
-// Needs two Vercel environment variables: FIREBASE_SERVICE_ACCOUNT (the service-account JSON) and CRON_SECRET.
-const { initializeApp, getApps, cert } = require('firebase-admin/app');
-const { getFirestore, FieldValue } = require('firebase-admin/firestore');
-const { getMessaging } = require('firebase-admin/messaging');
-const { getAuth } = require('firebase-admin/auth');
+// No secret key: Vercel signs in to Google with its own OIDC token (Workload Identity Federation)
+// and acts as the service account below. Nothing here is secret; each value can be overridden by a
+// Vercel env var of the same name. Optional: CRON_SECRET, SITE_URL.
+const { getVercelOidcToken } = require('@vercel/oidc');
+const { ExternalAccountClient } = require('google-auth-library');
 
 const SITE = (process.env.SITE_URL || 'https://rapidhomies.vercel.app').replace(/\/$/, '');
+const E = {
+  GCP_PROJECT_ID: 'daring-anagram-466015-t4',
+  GCP_PROJECT_NUMBER: '291495870890',
+  GCP_SERVICE_ACCOUNT_EMAIL: 'rapidhomies-remind@daring-anagram-466015-t4.iam.gserviceaccount.com',
+  GCP_WORKLOAD_IDENTITY_POOL_ID: 'vercel',
+  GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID: 'vercel',
+  ...Object.fromEntries(Object.entries(process.env).filter(([, v]) => v)),
+};
+const PROJECT = E.GCP_PROJECT_ID;
+// public web API key (same as in firebase-config.js); used only to check a user's sign-in token
+const WEB_API_KEY = E.FIREBASE_WEB_API_KEY || 'AIzaSyDBQLpLyPH4C76P_Ljo3UnU12vERGm7bmE';
+const FS = () => `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
 
-function init() {
-  if (getApps().length) return;
-  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
-  if (!raw) throw new Error('FIREBASE_SERVICE_ACCOUNT is not set');
-  const sa = JSON.parse(raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8'));
-  initializeApp({ credential: cert(sa) });
+let client;
+function auth() {
+  if (client) return client;
+  client = ExternalAccountClient.fromJSON({
+    type: 'external_account',
+    audience: `//iam.googleapis.com/projects/${E.GCP_PROJECT_NUMBER}/locations/global/workloadIdentityPools/${E.GCP_WORKLOAD_IDENTITY_POOL_ID}/providers/${E.GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID}`,
+    subject_token_type: 'urn:ietf:params:oauth:token-type:jwt',
+    token_url: 'https://sts.googleapis.com/v1/token',
+    service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${E.GCP_SERVICE_ACCOUNT_EMAIL}:generateAccessToken`,
+    subject_token_supplier: { getSubjectToken: () => getVercelOidcToken() },
+    scopes: ['https://www.googleapis.com/auth/cloud-platform'],
+  });
+  return client;
 }
+async function gfetch(url, body, method) {
+  const { token } = await auth().getAccessToken();
+  const r = await fetch(url, { method: method || (body ? 'POST' : 'GET'), headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; e.body = j; throw e; }
+  return j;
+}
+
+// Firestore REST values -> plain JS
+function val(v) {
+  if (!v) return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('nullValue' in v) return null;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(val);
+  if ('mapValue' in v) return fields(v.mapValue.fields);
+  return null;
+}
+function fields(f) { const o = {}; for (const k in f || {}) o[k] = val(f[k]); return o; }
 
 // the user's own calendar day, from the offset (minutes east of UTC) their browser saved
 function localDay(tz, now = Date.now()) {
@@ -45,53 +86,87 @@ function due(u, now) {
   return true;
 }
 
-async function send(db, ref, u, msg) {
+async function send(uid, u, msg) {
   const tokens = u.push.tokens.slice(-10);
-  const r = await getMessaging().sendEachForMulticast({
-    tokens,
-    webpush: {
-      notification: { title: msg.title, body: msg.body, icon: SITE + '/icons/icon-192.png', badge: SITE + '/icons/badge-96.png', tag: 'rh-reminder', renotify: true },
-      fcmOptions: { link: SITE + '/?from=reminder' },
-    },
-  });
-  const dead = [];
-  r.responses.forEach((x, i) => {
-    const c = x.error && x.error.code;
-    if (c === 'messaging/registration-token-not-registered' || c === 'messaging/invalid-registration-token' || c === 'messaging/invalid-argument') dead.push(tokens[i]);
-  });
-  if (dead.length) await ref.update({ 'push.tokens': FieldValue.arrayRemove(...dead) });
-  return { sent: r.successCount, dead: dead.length };
+  let sent = 0; const dead = [];
+  for (const token of tokens) {
+    try {
+      await gfetch(`https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send`, { message: {
+        token,
+        webpush: {
+          notification: { title: msg.title, body: msg.body, icon: SITE + '/icons/icon-192.png', badge: SITE + '/icons/badge-96.png', tag: 'rh-reminder', renotify: true },
+          fcm_options: { link: SITE + '/?from=reminder' },
+        },
+      } });
+      sent++;
+    } catch (e) {
+      const code = JSON.stringify(e.body || {});
+      if (e.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(code)) dead.push(token); else console.warn('fcm', uid, e.message);
+    }
+  }
+  if (dead.length) await gfetch(`https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents:commit`, { writes: [{
+    transform: { document: `projects/${PROJECT}/databases/(default)/documents/users/${uid}`,
+      fieldTransforms: [{ fieldPath: 'push.tokens', removeAllFromArray: { values: dead.map(s => ({ stringValue: s })) } }] },
+  }] });
+  return { sent, dead: dead.length };
+}
+
+async function getUser(uid) {
+  try { const d = await gfetch(`${FS()}/users/${uid}`); return fields(d.fields); } catch (e) { if (e.status === 404) return null; throw e; }
+}
+
+// one daily run per UTC day, kept in meta/remind (clients cannot read or write meta/)
+async function claimDay(now) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const name = `${FS()}/meta/remind`;
+  let prev = null;
+  try { prev = fields((await gfetch(name)).fields); } catch (e) { if (e.status !== 404) throw e; }
+  if (prev && prev.day === day) return false;
+  await gfetch(name + '?updateMask.fieldPaths=day', { fields: { day: { stringValue: day } } }, 'PATCH');
+  return true;
 }
 
 module.exports = async (req, res) => {
   try {
-    init();
-    const db = getFirestore();
     const authz = req.headers.authorization || '';
 
     // a signed-in user asks for a test reminder to their own devices
     if (req.method === 'POST') {
       const idt = authz.replace(/^Bearer\s+/i, '');
-      let uid;
-      try { uid = (await getAuth().verifyIdToken(idt)).uid; } catch (e) { return res.status(401).json({ error: 'not signed in' }); }
-      const ref = db.collection('users').doc(uid);
-      const snap = await ref.get();
-      const u = snap.exists ? snap.data() : null;
+      const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + WEB_API_KEY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ idToken: idt }) });
+      const j = await r.json().catch(() => ({}));
+      const uid = r.ok && j.users && j.users[0] && j.users[0].localId;
+      if (!uid) return res.status(401).json({ error: 'not signed in' });
+      const u = await getUser(uid);
       if (!u || !u.push || !Array.isArray(u.push.tokens) || !u.push.tokens.length) return res.status(200).json({ sent: 0, reason: 'no devices' });
-      const out = await send(db, ref, u, message(u, Date.now()));
-      return res.status(200).json(out);
+      return res.status(200).json(await send(uid, u, message(u, Date.now())));
     }
 
-    // the daily run: only Vercel's cron (or someone with the secret)
-    if (!process.env.CRON_SECRET || authz !== 'Bearer ' + process.env.CRON_SECRET) return res.status(401).json({ error: 'unauthorized' });
+    // health check: proves Vercel can reach Firestore; shows only a count
+    if (req.query && req.query.check) {
+      const q = await gfetch(`${FS()}:runAggregationQuery`, { structuredAggregationQuery: { structuredQuery: { from: [{ collectionId: 'users' }] }, aggregations: [{ alias: 'n', count: {} }] } });
+      return res.status(200).json({ ok: true, users: Number(q[0] && q[0].result && q[0].result.aggregateFields.n.integerValue || 0) });
+    }
+
+    // the daily run: Vercel cron at 15:00 UTC (19:00 Baku). With CRON_SECRET set, only Vercel's cron may call it;
+    // without it, a call before 14:00 UTC or a second call the same day does nothing.
     const now = Date.now();
-    const q = await db.collection('users').where('push.on', '==', true).get();
+    if (E.CRON_SECRET) { if (authz !== 'Bearer ' + E.CRON_SECRET) return res.status(401).json({ error: 'unauthorized' }); }
+    else if (new Date(now).getUTCHours() < 14) return res.status(200).json({ skipped: 'too early' });
+    if (!(await claimDay(now))) return res.status(200).json({ skipped: 'already ran today' });
+
+    const q = await gfetch(`${FS()}:runQuery`, { structuredQuery: {
+      from: [{ collectionId: 'users' }],
+      where: { fieldFilter: { field: { fieldPath: 'push.on' }, op: 'EQUAL', value: { booleanValue: true } } },
+    } });
     let checked = 0, sent = 0, removed = 0;
-    for (const s of q.docs) {
+    for (const row of q) {
+      if (!row.document) continue;
       checked++;
-      const u = s.data();
+      const uid = row.document.name.split('/').pop();
+      const u = fields(row.document.fields);
       if (!due(u, now)) continue;
-      try { const r = await send(db, s.ref, u, message(u, now)); sent += r.sent; removed += r.dead; } catch (e) { console.warn('remind', s.id, e.message); }
+      try { const r = await send(uid, u, message(u, now)); sent += r.sent; removed += r.dead; } catch (e) { console.warn('remind', uid, e.message); }
     }
     return res.status(200).json({ checked, sent, removed });
   } catch (e) {
@@ -102,3 +177,4 @@ module.exports = async (req, res) => {
 module.exports.localDay = localDay;
 module.exports.due = due;
 module.exports.message = message;
+module.exports.fields = fields;

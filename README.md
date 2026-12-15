@@ -30,7 +30,7 @@
 ## Настройка Firebase
 1. `firebase-config.js`: вставить web-конфиг проекта и публичный VAPID-ключ (это не секреты).
 2. Firestore → Rules: текст из `firestore.rules` (страница `/admin.html` покажет его уже с твоей почтой).
-3. Для напоминаний в Vercel → Environment Variables: `FIREBASE_SERVICE_ACCOUNT` (JSON сервисного аккаунта) и `CRON_SECRET` (любая длинная строка).
+3. Напоминания: Vercel входит в Google без ключей (OIDC + Workload Identity Federation, пул `vercel`, сервисный аккаунт `rapidhomies-remind`). Значения зашиты в `api/remind.js`, переменные Vercel не нужны (можно переопределить). Проверка: `/api/remind?check=1`.
 
 ## Файлы
 - `index.html` — разметка и стили

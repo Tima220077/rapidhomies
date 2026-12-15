@@ -2,8 +2,11 @@
   "name": "rapidhomies",
   "private": true,
   "description": "Static chess coach site; api/ holds the daily reminder function for Vercel.",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
-    "firebase-admin": "^14.6.0"
+    "@vercel/oidc": "^6.0.1",
+    "google-auth-library": "^11.4.1"
   }
 }
