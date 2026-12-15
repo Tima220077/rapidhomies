@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "Rapidhomies — шахматный тренер",
+  "short_name": "Rapidhomies",
+  "description": "Уроки и задачи из твоих собственных партий. Lessons and puzzles from your own games.",
+  "lang": "ru",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f4ee",
+  "theme_color": "#2f8f6b",
+  "categories": ["education", "games", "sports"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

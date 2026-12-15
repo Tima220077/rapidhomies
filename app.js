@@ -25,6 +25,7 @@ function setLang(l, redraw) {
   document.title = L('Шахматный тренер', 'Chess coach');
   for (const b of document.querySelectorAll('.langbar [data-l]')) b.setAttribute('aria-pressed', String(b.dataset.l === LANG));
   if (redraw && rerender) rerender();
+  if (window.RHA) window.RHA.refresh();
 }
 
 // ---------------- storage ----------------
@@ -388,6 +389,7 @@ function errText(e) {
 
 async function begin(user, opts) {
   S = load(user);
+  if (window.RHA) window.RHA.setChess(user);
   loadingScreen();
   try {
     const got = await fetchRecent(user, WANT, n => setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`)));
@@ -1391,6 +1393,7 @@ async function runPuzzle(P) {
     };
     $('#next').focus({ preventScroll: true });
     bumpStreak();
+    if (window.RHA) window.RHA.track({ first: !!first && !st.shown });
   }
 
   const tryMove = async (from, to, slid) => {
@@ -1544,10 +1547,11 @@ function bumpStreak() {
   s.n = s.last && daysBetween(s.last, t) === 1 ? s.n + 1 : 1; s.last = t; s.best = Math.max(s.best || 0, s.n);
   S.streak = s; save();
 }
-function streakNow() { const s = S.streak; if (!s || !s.last) return 0; const d = daysBetween(s.last, today()); return d <= 1 ? s.n : 0; }
+function streakNow() { if (window.RHA) return window.RHA.streakNow(); const s = S.streak; if (!s || !s.last) return 0; const d = daysBetween(s.last, today()); return d <= 1 ? s.n : 0; }
 
 function finish() {
   const day = sess(); day.finished = true;
+  if (window.RHA) window.RHA.track({ finished: true });
   if (day.isDaily) { save(); return finishView(); }
   if (day.extra) S.log = (S.log || []).concat([{ date: day.date, total: day.ids.length, first: day.first, x: 1 }]);
   else S.log = (S.log || []).filter(x => x.date !== day.date || x.x).concat([{ date: day.date, total: day.ids.length, first: day.first }]);
@@ -1570,6 +1574,7 @@ function finishView() {
   $('#h').onclick = () => home();
   $('#more').onclick = () => (day.isDaily ? dailyPuzzles(true) : extraLesson());
   if ($('#dailyb')) $('#dailyb').onclick = () => dailyPuzzles(false);
+  if (window.RHA) window.RHA.nudge($('.done .card'));
 }
 
 // ---------------- openings section ----------------
@@ -2228,5 +2233,5 @@ async function openings() {
 for (const b of document.querySelectorAll('.langbar [data-l]')) b.onclick = () => setLang(b.dataset.l, true);
 setLang(LS.get('coach:lang', null) || (/^ru|^uk|^be|^kk|^az/i.test(navigator.language || '') ? 'ru' : 'en'));
 const last = LS.get('coach:last', '');
-if (last && LS.get(key(last), null)) { S = load(last); home(); } else startScreen();
+if (last && LS.get(key(last), null)) { S = load(last); if (window.RHA) window.RHA.seed(S.streak, (S.log || []).reduce((a, x) => a + x.total, 0)); home(); } else startScreen();
 }
