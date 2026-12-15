@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Rapidhomies · пользователи</title>
+<link rel="icon" href="/icons/icon-192.png">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f4ee,#121a16);--card:light-dark(#fff,#1b2620);--ink:light-dark(#1d2b24,#eef3ee);--muted:light-dark(#5d6b64,#a7b5ad);--g:light-dark(#2f8f6b,#5cc49a);--g2:light-dark(#e3f2ea,#20382d);--line:light-dark(#e6e2d6,#2b3a32);--y2:light-dark(#fff3d6,#3a3020)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:28px;margin:0 0 4px}h2{font-size:19px;margin:24px 0 10px}
+.muted{color:var(--muted)}.card{background:var(--card);border-radius:18px;padding:18px;box-shadow:0 6px 20px rgba(0,0,0,.06)}
+.btn{font:inherit;font-weight:700;border:0;border-radius:999px;padding:10px 18px;min-height:44px;background:var(--g);color:#fff;cursor:pointer}.btn.ghost{background:var(--g2);color:var(--ink)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.kpi{background:var(--card);border-radius:16px;padding:14px}.kpi b{display:block;font-size:30px;line-height:1.1}.kpi span{font-size:13px;color:var(--muted)}
+.chart{display:flex;align-items:flex-end;gap:6px;height:140px;padding-top:10px}.bar{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;font-size:11px;color:var(--muted)}
+.bar i{display:block;width:100%;background:var(--g);border-radius:6px 6px 0 0;min-height:2px}.bar em{font-style:normal;font-weight:700;color:var(--ink)}
+.tw{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card);border-radius:14px;overflow:hidden}
+th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}th{font-size:12px;color:var(--muted);cursor:pointer;user-select:none}td.n{text-align:right}
+pre{background:var(--y2);padding:12px;border-radius:12px;overflow:auto;font-size:12.5px;white-space:pre-wrap}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input{font:inherit;padding:10px 14px;border-radius:999px;border:2px solid var(--line);background:var(--card);color:var(--ink);min-height:44px}
+.err{color:#d9534a;font-weight:700}
+</style>
+</head>
+<body>
+<main id="m"><h1>Rapidhomies · пользователи</h1><p class="muted">Загружаю…</p></main>
+<script src="/firebase-config.js?v=29"></script>
+<script src="/vendor/firebase/firebase-app-compat.js"></script>
+<script src="/vendor/firebase/firebase-auth-compat.js"></script>
+<script src="/vendor/firebase/firebase-firestore-compat.js"></script>
+<script>
+(function () {
+'use strict';
+const m = document.getElementById('m');
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const pDay = s => { const [y, mo, d] = s.split('-').map(Number); return new Date(y, mo - 1, d); };
+const add = (s, n) => { const d = pDay(s); d.setDate(d.getDate() + n); return iso(d); };
+const diff = (a, b) => Math.round((pDay(b) - pDay(a)) / 864e5);
+const today = iso(new Date());
+const CFG = self.RH_FIREBASE;
+if (!CFG || !CFG.apiKey) { m.innerHTML = '<h1>Rapidhomies · пользователи</h1><p>Firebase ещё не подключён: в firebase-config.js нет настроек.</p>'; return; }
+firebase.initializeApp(CFG);
+const EMU = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /[?&]emu=1/.test(location.search);
+if (EMU) { firebase.auth().useEmulator('http://localhost:9099', { disableWarnings: true }); firebase.firestore().useEmulator('localhost', 8080); }
+const auth = firebase.auth(), db = firebase.firestore();
+
+function signInView(msg) {
+  m.innerHTML = `<h1>Rapidhomies · пользователи</h1><p class="muted">Только для владельца сайта.</p>
+  <div class="card row"><button class="btn" id="g">Войти через Google</button>
+  <input id="e" type="email" placeholder="почта"><input id="p" type="password" placeholder="пароль"><button class="btn ghost" id="ep">Войти</button></div>
+  ${msg ? `<p class="err">${esc(msg)}</p>` : ''}`;
+  document.getElementById('g').onclick = () => auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(e => signInView(e.message));
+  document.getElementById('ep').onclick = () => auth.signInWithEmailAndPassword(document.getElementById('e').value.trim(), document.getElementById('p').value).catch(e => signInView(e.message));
+}
+
+async function rulesView(u) {
+  let rules = '';
+  try { rules = await (await fetch('/firestore.rules', { cache: 'no-store' })).text(); } catch (e) {}
+  rules = rules.replace('ADMIN_EMAIL', u.email || '');
+  m.innerHTML = `<h1>Rapidhomies · пользователи</h1>
+  <p>Вошёл как <b>${esc(u.email)}</b>, но доступа к списку пользователей пока нет.</p>
+  <div class="card"><p><b>Чтобы открыть доступ:</b> Firebase → Firestore Database → вкладка <b>Rules</b> → замени всё текстом ниже → <b>Publish</b> → обнови эту страницу.</p>
+  ${u.emailVerified ? '' : '<p class="err">Эта почта не подтверждена. Войди через Google той почтой, что ниже.</p>'}
+  <div class="row"><button class="btn" id="cp">Скопировать правила</button><button class="btn ghost" id="out">Выйти</button></div>
+  <pre id="r">${esc(rules)}</pre></div>`;
+  document.getElementById('cp').onclick = async ev => { try { await navigator.clipboard.writeText(rules); ev.target.textContent = 'Скопировано ✓'; } catch (e) { ev.target.textContent = 'Выдели текст и скопируй'; } };
+  document.getElementById('out').onclick = () => auth.signOut();
+}
+
+let SORT = { k: 'alive', d: -1 };
+function view(u, rows) {
+  const alive = r => (r.lastDay && diff(r.lastDay, today) <= 1 ? r.streak || 0 : 0);
+  const created = r => (r.createdAt && r.createdAt.toDate ? iso(r.createdAt.toDate()) : null);
+  const n = rows.length;
+  const act = k => rows.filter(r => r.lastDay && diff(r.lastDay, today) <= k).length;
+  const newer = rows.filter(r => created(r) && diff(created(r), today) < 7).length;
+  const solved = rows.reduce((a, r) => a + (r.solved || 0), 0);
+  const ret = k => { const base = rows.filter(r => created(r) && diff(created(r), today) >= k); if (!base.length) return '—'; const back = base.filter(r => r.days && r.days[add(created(r), k)]).length; return Math.round(back / base.length * 100) + '%'; };
+  const dau = []; for (let i = 13; i >= 0; i--) { const d = add(today, -i); dau.push([d, rows.filter(r => r.days && r.days[d]).length]); }
+  const mx = Math.max(1, ...dau.map(x => x[1]));
+  const cols = [
+    ['name', 'Имя', r => esc(r.name || '—')], ['chess', 'Chess.com', r => esc(r.chess || '')],
+    ['alive', '🔥 Серия', r => alive(r), 1], ['best', 'Лучшая', r => r.best || 0, 1], ['solved', 'Решено', r => r.solved || 0, 1],
+    ['pct', '% с 1-й', r => (r.solved ? Math.round((r.firstTry || 0) / r.solved * 100) + '%' : '—'), 1], ['sessions', 'Уроков', r => r.sessions || 0, 1],
+    ['lastDay', 'Последний день', r => esc(r.lastDay || '—')], ['created', 'С нами с', r => esc(created(r) || '—')],
+    ['platform', 'Устройство', r => esc((r.platform || '') + (r.installed ? ' · app' : ''))], ['push', '🔔', r => (r.push && r.push.on ? 'да' : '')],
+  ];
+  const val = (r, k) => (k === 'alive' ? alive(r) : k === 'pct' ? (r.solved ? (r.firstTry || 0) / r.solved : -1) : k === 'created' ? created(r) || '' : k === 'push' ? (r.push && r.push.on ? 1 : 0) : r[k] == null ? '' : r[k]);
+  const sorted = rows.slice().sort((a, b) => { const x = val(a, SORT.k), y = val(b, SORT.k); return (x > y ? 1 : x < y ? -1 : 0) * SORT.d; });
+  m.innerHTML = `<div class="row" style="justify-content:space-between"><div><h1>Rapidhomies · пользователи</h1><p class="muted">${esc(u.email)} · данные на ${new Date().toLocaleString('ru-RU')}</p></div>
+    <div class="row"><button class="btn ghost" id="re">Обновить</button><button class="btn ghost" id="csv">Скачать CSV</button><button class="btn ghost" id="out">Выйти</button></div></div>
+  <div class="kpis">
+    <div class="kpi"><b>${n}</b><span>пользователей всего</span></div>
+    <div class="kpi"><b>${newer}</b><span>новых за 7 дней</span></div>
+    <div class="kpi"><b>${act(0)}</b><span>занимались сегодня</span></div>
+    <div class="kpi"><b>${act(6)}</b><span>активны за 7 дней</span></div>
+    <div class="kpi"><b>${rows.filter(r => alive(r) > 0).length}</b><span>с живой серией</span></div>
+    <div class="kpi"><b>${rows.filter(r => alive(r) >= 7).length}</b><span>серия 7+ дней</span></div>
+    <div class="kpi"><b>${solved}</b><span>позиций решено</span></div>
+    <div class="kpi"><b>${ret(1)}</b><span>вернулись на 2-й день (D1)</span></div>
+    <div class="kpi"><b>${ret(7)}</b><span>вернулись через неделю (D7)</span></div>
+    <div class="kpi"><b>${rows.filter(r => r.push && r.push.on).length}</b><span>включили напоминания</span></div>
+    <div class="kpi"><b>${rows.filter(r => r.installed).length}</b><span>установили приложение</span></div>
+  </div>
+  <h2>Активные пользователи по дням (14 дней)</h2>
+  <div class="card"><div class="chart">${dau.map(([d, c]) => `<div class="bar"><em>${c || ''}</em><i style="height:${Math.round(c / mx * 100)}%"></i>${d.slice(8)}.${d.slice(5, 7)}</div>`).join('')}</div></div>
+  <h2>Все пользователи</h2>
+  <div class="tw"><table><thead><tr>${cols.map(c => `<th data-k="${c[0]}">${c[1]}${SORT.k === c[0] ? (SORT.d < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead>
+  <tbody>${sorted.map(r => `<tr>${cols.map(c => `<td class="${c[3] ? 'n' : ''}">${c[2](r)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${cols.length}" class="muted">Пока никого. Первый вход появится здесь.</td></tr>`}</tbody></table></div>`;
+  document.querySelectorAll('th[data-k]').forEach(th => th.onclick = () => { SORT = { k: th.dataset.k, d: SORT.k === th.dataset.k ? -SORT.d : -1 }; view(u, rows); });
+  document.getElementById('re').onclick = () => load(u);
+  document.getElementById('out').onclick = () => auth.signOut();
+  document.getElementById('csv').onclick = () => {
+    const head = ['name', 'chess', 'streak_alive', 'best', 'solved', 'first_try', 'sessions', 'last_day', 'created', 'platform', 'installed', 'reminders'];
+    const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    const lines = [head.join(',')].concat(rows.map(r => [r.name, r.chess, alive(r), r.best || 0, r.solved || 0, r.firstTry || 0, r.sessions || 0, r.lastDay, created(r), r.platform, r.installed ? 1 : 0, r.push && r.push.on ? 1 : 0].map(q).join(',')));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\n')], { type: 'text/csv' })); a.download = 'rapidhomies-users-' + today + '.csv'; a.click();
+  };
+}
+
+async function load(u) {
+  try {
+    const q = await db.collection('users').get();
+    view(u, q.docs.map(d => Object.assign({ id: d.id }, d.data())));
+  } catch (e) {
+    if (e && e.code === 'permission-denied') rulesView(u); else m.innerHTML = `<h1>Rapidhomies · пользователи</h1><p class="err">${esc(e.message)}</p>`;
+  }
+}
+auth.onAuthStateChanged(u => (u ? load(u) : signInView()));
+})();
+</script>
+</body>
+</html>

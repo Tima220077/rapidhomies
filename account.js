@@ -1,0 +1,412 @@
+/* rapidhomies account layer: daily streak, solved counter, sign-in (Google / email), cloud sync (Firestore),
+   install as an app (PWA) and daily reminders (Firebase Cloud Messaging).
+   Works without Firebase too: then the streak lives on this device and there is no sign-in button. */
+(function () {
+'use strict';
+const CFG = self.RH_FIREBASE, VAPID = self.RH_VAPID;
+const ON = !!(CFG && CFG.apiKey);
+const EMU = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /[?&]emu=1/.test(location.search);
+const T = (ru, en) => (document.documentElement.lang === 'en' ? en : ru);
+const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const LSg = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+const LSs = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const iso = d => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const today = () => iso(new Date());
+const pDay = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const daysBetween = (a, b) => Math.round((pDay(b) - pDay(a)) / 864e5);
+const addDays = (s, n) => { const d = pDay(s); d.setDate(d.getDate() + n); return iso(d); };
+const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
+const dayWord = n => T(`${n} ${plural(n, 'день', 'дня', 'дней')}`, `${n} ${n === 1 ? 'day' : 'days'}`);
+
+const UA = navigator.userAgent || '';
+const IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const ANDROID = /Android/i.test(UA);
+const INAPP = /FBAN|FBAV|Instagram|Line\/|Telegram|TikTok|musical_ly|; wv\)/i.test(UA);
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const platform = () => (IOS ? 'ios' : ANDROID ? 'android' : 'desktop');
+const pushSupported = () => 'Notification' in window && 'serviceWorker' in navigator && 'PushManager' in window;
+
+// ---------------- local state (guest progress, and a mirror of the cloud while signed in) ----------------
+const blank = () => ({ streak: { n: 0, last: null, best: 0 }, solved: 0, first: 0, sessions: 0, days: {}, chess: null, pend: { solved: 0, first: 0, sessions: 0, days: {} } });
+let me = Object.assign(blank(), LSg('rh:me', {}));
+const keep = () => LSs('rh:me', me);
+let user = null, doc = null, db = null, unsub = null, fb = null, messaging = null;
+
+const streakOf = s => (!s || !s.last ? 0 : daysBetween(s.last, today()) <= 1 ? s.n : 0);
+const streakNow = () => streakOf(me.streak);
+// walk practice days onto a streak record: the same day changes nothing, the next day adds one, a gap starts over
+function walk(s, days) {
+  const r = { n: s.n || 0, last: s.last || null, best: s.best || 0 };
+  for (const d of days.slice().sort()) {
+    if (!r.last) { r.n = 1; r.last = d; }
+    else { const g = daysBetween(r.last, d); if (g === 1) { r.n++; r.last = d; } else if (g > 1) { r.n = 1; r.last = d; } }
+    r.best = Math.max(r.best, r.n);
+  }
+  return r;
+}
+const trimDays = days => { const ks = Object.keys(days).sort(); const old = ks.slice(0, Math.max(0, ks.length - 60)); for (const k of old) delete days[k]; return old; };
+
+// ---------------- Firebase loading ----------------
+const loaded = {};
+const script = src => loaded[src] || (loaded[src] = new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => { delete loaded[src]; rej(new Error('load ' + src)); }; document.head.appendChild(s); }));
+const V = '/vendor/firebase/firebase-';
+async function loadCore() {
+  await script(V + 'app-compat.js');
+  await Promise.all([script(V + 'auth-compat.js'), script(V + 'firestore-compat.js')]);
+  if (!fb) {
+    fb = window.firebase;
+    if (!fb.apps.length) fb.initializeApp(CFG);
+    if (EMU) { fb.auth().useEmulator('http://localhost:9099', { disableWarnings: true }); fb.firestore().useEmulator('localhost', 8080); }
+    db = fb.firestore();
+  }
+  return fb;
+}
+async function loadMessaging() {
+  await loadCore();
+  await script(V + 'messaging-compat.js');
+  if (!messaging) messaging = fb.messaging();
+  return messaging;
+}
+
+// ---------------- tracking (called by the app) ----------------
+const MILE = { 3: ['3 дня подряд!', '3 days in a row!'], 7: ['Неделя подряд! 🎉', 'A whole week! 🎉'], 14: ['Две недели подряд!', 'Two weeks in a row!'], 30: ['Месяц подряд! 🏆', 'A month in a row! 🏆'], 50: ['50 дней подряд!', '50 days in a row!'], 100: ['100 дней подряд! 👑', '100 days in a row! 👑'], 365: ['Год подряд! 👑', 'A whole year! 👑'] };
+function track(ev) {
+  ev = ev || {};
+  const t = today(), before = streakNow();
+  if (ev.finished) {
+    me.sessions++; if (!user) me.pend.sessions++;
+    keep();
+    if (user) write({ sessions: fb.firestore.FieldValue.increment(1) });
+    return;
+  }
+  const s = walk(me.streak, [t]);
+  me.streak = s; me.solved++; if (ev.first) me.first++;
+  me.days[t] = (me.days[t] || 0) + 1;
+  const old = trimDays(me.days);
+  if (!user) { me.pend.solved++; if (ev.first) me.pend.first++; me.pend.days[t] = (me.pend.days[t] || 0) + 1; }
+  keep();
+  if (user) {
+    const F = fb.firestore.FieldValue;
+    const days = { [t]: F.increment(1) }; for (const k of old) days[k] = F.delete();
+    write({ streak: s.n, best: s.best, lastDay: s.last, solved: F.increment(1), firstTry: F.increment(ev.first ? 1 : 0), days, tz: (-new Date().getTimezoneOffset() || 0) });
+  }
+  const after = streakNow();
+  if (after > before) toast(MILE[after] ? `🔥 ${T(MILE[after][0], MILE[after][1])}` : `🔥 ${T(`${dayWord(after)} подряд`, `${after}-day streak`)}`, !!MILE[after]);
+  pill();
+}
+function write(data) {
+  if (!user || !db) return;
+  data.lastSeen = fb.firestore.FieldValue.serverTimestamp();
+  db.collection('users').doc(user.uid).set(data, { merge: true }).catch(e => console.warn('rh: save failed', e && e.code));
+}
+// the app's own streak from before accounts existed, read once
+function seed(s, solved) {
+  if (LSg('rh:seeded', false)) return;
+  LSs('rh:seeded', true);
+  if (s && s.last && (!me.streak.last || s.last > me.streak.last)) { me.streak = { n: s.n || 1, last: s.last, best: Math.max(s.best || 0, me.streak.best || 0) }; me.pend.days[s.last] = me.pend.days[s.last] || 1; }
+  if (solved > me.solved) { me.pend.solved += solved - me.solved; me.solved = solved; }
+  keep(); pill();
+}
+function setChess(name) {
+  if (!name || me.chess === name) return;
+  me.chess = name; keep();
+  if (user) write({ chess: String(name).slice(0, 60) });
+}
+
+// ---------------- sign-in ----------------
+async function onUser(u) {
+  if (unsub) { unsub(); unsub = null; }
+  user = u; doc = null;
+  if (!u) {
+    // signed out: this device goes back to an empty guest record, so the next account does not inherit it
+    if (LSg('rh:acct', null)) { me = blank(); keep(); LSs('rh:acct', null); }
+    pill(); return;
+  }
+  if (LSg('rh:acct', null) && LSg('rh:acct', null) !== u.uid) { const p = me.pend; me = blank(); me.pend = p; }
+  LSs('rh:acct', u.uid);
+  const ref = db.collection('users').doc(u.uid);
+  const F = fb.firestore.FieldValue;
+  const prov = (u.providerData[0] && u.providerData[0].providerId) || 'password';
+  const base = { name: (u.displayName || (u.email || '').split('@')[0] || '').slice(0, 80), photo: (u.photoURL || '').slice(0, 500) || null, provider: prov, lang: document.documentElement.lang === 'en' ? 'en' : 'ru', platform: platform(), installed: standalone(), tz: (-new Date().getTimezoneOffset() || 0), lastSeen: F.serverTimestamp() };
+  try {
+    const snap = await ref.get();
+    if (!snap.exists) {
+      const days = Object.assign({}, me.days); trimDays(days);
+      await ref.set(Object.assign(base, { createdAt: F.serverTimestamp(), streak: me.streak.n || 0, best: me.streak.best || 0, lastDay: me.streak.last || null, solved: me.solved, firstTry: me.first, sessions: me.sessions, days, chess: me.chess || null }));
+    } else {
+      const c = snap.data(), p = me.pend;
+      const s = walk({ n: c.streak || 0, last: c.lastDay || null, best: c.best || 0 }, Object.keys(p.days));
+      const days = {}; for (const [k, v] of Object.entries(p.days)) days[k] = F.increment(v);
+      const all = Object.assign({}, c.days || {}); for (const k of Object.keys(p.days)) all[k] = 1;
+      for (const k of trimDays(all)) days[k] = F.delete();
+      const upd = Object.assign(base, { streak: s.n, best: s.best, lastDay: s.last, solved: F.increment(p.solved), firstTry: F.increment(p.first), sessions: F.increment(p.sessions), days });
+      if (!c.chess && me.chess) upd.chess = me.chess;
+      await ref.set(upd, { merge: true });
+    }
+    me.pend = blank().pend; keep();
+  } catch (e) { console.warn('rh: sign-in sync failed', e && e.code); toast(T('Не получилось сохранить прогресс. Проверь интернет.', 'Could not save progress. Check your connection.')); }
+  if (user !== u) return;
+  unsub = ref.onSnapshot(sn => {
+    if (!sn.exists) return;
+    doc = sn.data();
+    me.streak = { n: doc.streak || 0, last: doc.lastDay || null, best: doc.best || 0 };
+    me.solved = doc.solved || 0; me.first = doc.firstTry || 0; me.sessions = doc.sessions || 0; me.days = doc.days || {};
+    if (doc.chess && !me.chess) me.chess = doc.chess;
+    keep(); pill(); fillChess();
+    if (sheetOpen()) sheet();
+  }, e => console.warn('rh: listen failed', e && e.code));
+  refreshPushToken();
+}
+// a new device: put the saved Chess.com name into the start screen
+function fillChess() { const i = document.querySelector('#u'); if (i && !i.value && me.chess) i.value = me.chess; }
+
+const ERR = {
+  'auth/invalid-email': ['Проверь адрес почты.', 'Check the email address.'],
+  'auth/missing-password': ['Введи пароль.', 'Enter a password.'],
+  'auth/user-not-found': ['Неверная почта или пароль.', 'Wrong email or password.'],
+  'auth/wrong-password': ['Неверная почта или пароль.', 'Wrong email or password.'],
+  'auth/invalid-credential': ['Неверная почта или пароль.', 'Wrong email or password.'],
+  'auth/invalid-login-credentials': ['Неверная почта или пароль.', 'Wrong email or password.'],
+  'auth/email-already-in-use': ['Эта почта уже зарегистрирована. Нажми «Войти».', 'This email is already registered. Press "Sign in".'],
+  'auth/weak-password': ['Пароль: минимум 6 символов.', 'Password: at least 6 characters.'],
+  'auth/too-many-requests': ['Слишком много попыток. Подожди пару минут.', 'Too many tries. Wait a couple of minutes.'],
+  'auth/network-request-failed': ['Нет интернета. Попробуй ещё раз.', 'No connection. Try again.'],
+  'auth/unauthorized-domain': ['Этот адрес сайта не добавлен в Firebase (Authorized domains).', 'This site address is not added in Firebase (Authorized domains).'],
+  'auth/operation-not-allowed': ['Этот способ входа ещё не включён в Firebase.', 'This sign-in method is not enabled in Firebase yet.'],
+  'auth/account-exists-with-different-credential': ['Эта почта уже вошла другим способом. Попробуй Google или пароль.', 'This email used another sign-in method. Try Google or the password.'],
+};
+const errText = e => { const m = ERR[e && e.code]; return m ? T(m[0], m[1]) : T('Не получилось. Попробуй ещё раз.', 'Something went wrong. Try again.'); };
+
+async function google() {
+  await loadCore();
+  const p = new fb.auth.GoogleAuthProvider(); p.setCustomParameters({ prompt: 'select_account' });
+  try { await fb.auth().signInWithPopup(p); }
+  catch (e) {
+    if (e && /popup-blocked|operation-not-supported|web-storage-unsupported/.test(e.code || '')) return fb.auth().signInWithRedirect(p);
+    if (e && /popup-closed|cancelled-popup/.test(e.code || '')) return;
+    throw e;
+  }
+}
+async function emailAuth(mode, email, pass) {
+  await loadCore();
+  const a = fb.auth();
+  if (mode === 'up') await a.createUserWithEmailAndPassword(email, pass);
+  else await a.signInWithEmailAndPassword(email, pass);
+}
+
+// ---------------- install as an app ----------------
+let deferred = null;
+addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferred = e; pill(); });
+addEventListener('appinstalled', () => { deferred = null; LSs('rh:installed', true); if (user) write({ installed: true }); pill(); toast(T('Готово: приложение на главном экране 📲', 'Done: the app is on your home screen 📲')); });
+const canInstall = () => !standalone() && (!!deferred || IOS);
+async function install() {
+  if (deferred) { const d = deferred; deferred = null; d.prompt(); try { await d.userChoice; } catch (e) {} pill(); if (sheetOpen()) sheet(); return; }
+  sheet('ios');
+}
+
+// ---------------- reminders ----------------
+const pushOn = () => !!(doc && doc.push && doc.push.on) && pushSupported() && Notification.permission === 'granted';
+async function getToken() {
+  const m = await loadMessaging();
+  const reg = await navigator.serviceWorker.ready;
+  return m.getToken({ vapidKey: VAPID, serviceWorkerRegistration: reg });
+}
+async function enablePush() {
+  if (!user) return sheet();
+  if (IOS && !standalone()) return sheet('ios', true);
+  if (!pushSupported()) { toast(T('Этот браузер не умеет присылать напоминания.', 'This browser cannot show reminders.')); return; }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast(T('Уведомления выключены в настройках браузера.', 'Notifications are blocked in the browser settings.')); return; }
+  try {
+    const token = await getToken();
+    const F = fb.firestore.FieldValue;
+    const tokens = (doc && doc.push && doc.push.tokens) || [];
+    await db.collection('users').doc(user.uid).set({ push: { on: true, hour: 19, tokens: tokens.length >= 8 ? [token] : F.arrayUnion(token) }, tz: (-new Date().getTimezoneOffset() || 0), lang: document.documentElement.lang === 'en' ? 'en' : 'ru' }, { merge: true });
+    LSs('rh:pushtok', token);
+    toast(T('🔔 Напомню вечером, если ещё не занимался', '🔔 I will remind you in the evening if you have not practised'));
+  } catch (e) { console.warn('rh: push', e); toast(T('Не получилось включить напоминания.', 'Could not turn reminders on.')); }
+}
+async function disablePush() {
+  if (!user) return;
+  const tok = LSg('rh:pushtok', null);
+  const F = fb.firestore.FieldValue;
+  await db.collection('users').doc(user.uid).set({ push: Object.assign({ on: false }, tok ? { tokens: F.arrayRemove(tok) } : {}) }, { merge: true }).catch(() => {});
+  try { if (messaging) await messaging.deleteToken(); } catch (e) {}
+  LSs('rh:pushtok', null);
+}
+async function refreshPushToken() {
+  if (!VAPID || !pushSupported() || Notification.permission !== 'granted' || !LSg('rh:pushtok', null)) return;
+  try {
+    const tok = await getToken();
+    if (tok && tok !== LSg('rh:pushtok', null) && user) { await db.collection('users').doc(user.uid).set({ push: { tokens: fb.firestore.FieldValue.arrayUnion(tok) } }, { merge: true }); LSs('rh:pushtok', tok); }
+  } catch (e) {}
+}
+async function testPush() {
+  try {
+    const idt = await user.getIdToken();
+    const r = await fetch('/api/remind', { method: 'POST', headers: { Authorization: 'Bearer ' + idt } });
+    const j = await r.json().catch(() => ({}));
+    toast(r.ok && j.sent ? T('Отправил. Сверни сайт и жди 🔔', 'Sent. Switch away and wait for the 🔔') : T('Не дошло: сервер напоминаний ещё не настроен.', 'Not delivered: the reminder server is not set up yet.'));
+  } catch (e) { toast(T('Не дошло. Проверь интернет.', 'Not delivered. Check your connection.')); }
+}
+
+// ---------------- UI: the pill in the top bar ----------------
+function pill() {
+  const bar = document.querySelector('.langbar'); if (!bar) return;
+  let b = bar.querySelector('.rh-pill');
+  const n = streakNow();
+  if (!ON && !n && !canInstall()) { if (b) b.remove(); return; }
+  if (!b) { b = document.createElement('button'); b.className = 'rh-pill'; b.onclick = () => sheet(); bar.prepend(b); }
+  const face = user ? (user.photoURL ? `<img src="${esc(user.photoURL)}" alt="" referrerpolicy="no-referrer">` : `<span class="rh-av">${esc(((user.displayName || user.email || '?')[0] || '?').toUpperCase())}</span>`) : '';
+  const fire = `<span class="rh-fire${n ? '' : ' off'}">🔥${n}</span>`;
+  b.innerHTML = user ? fire + face : ON ? (n ? fire : '') + `<span class="rh-in">${T('Войти', 'Sign in')}</span>` : fire;
+  b.setAttribute('aria-label', user ? T(`Профиль, серия ${n}`, `Profile, streak ${n}`) : ON ? T('Войти', 'Sign in') : T(`Серия ${n}`, `Streak ${n}`));
+}
+
+// ---------------- UI: toast ----------------
+let toastT = null;
+function toast(msg, big) {
+  let el = document.querySelector('.rh-toast');
+  if (!el) { el = document.createElement('div'); el.className = 'rh-toast'; el.setAttribute('role', 'status'); document.body.appendChild(el); }
+  el.textContent = msg; el.classList.toggle('big', !!big);
+  el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
+  clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), big ? 3200 : 2400);
+}
+
+// ---------------- UI: the sheet (sign-in / profile / install help) ----------------
+let mode = 'in';
+const sheetOpen = () => !!document.querySelector('.rh-sheet');
+function close() { const s = document.querySelector('.rh-wrap'); if (s) s.remove(); document.removeEventListener('keydown', esc_); }
+function esc_(e) { if (e.key === 'Escape') close(); }
+function week() {
+  const t = today(); let out = '';
+  for (let i = 6; i >= 0; i--) {
+    const d = addDays(t, -i), on = !!me.days[d];
+    const wd = pDay(d).toLocaleDateString(document.documentElement.lang === 'en' ? 'en-GB' : 'ru-RU', { weekday: 'short' }).replace('.', '');
+    out += `<span class="rh-d${on ? ' on' : ''}${i === 0 ? ' now' : ''}"><i>${on ? '🔥' : ''}</i><small>${esc(wd)}</small></span>`;
+  }
+  return `<div class="rh-week">${out}</div>`;
+}
+function statsHTML() {
+  const n = streakNow(), pct = me.solved ? Math.round(me.first / me.solved * 100) : 0;
+  return `<div class="rh-big"><span class="rh-flame${n ? '' : ' off'}">🔥</span><b>${n}</b><span>${T(`${plural(n, 'день', 'дня', 'дней')} подряд`, n === 1 ? 'day in a row' : 'days in a row')}</span></div>
+    ${week()}
+    <div class="rh-facts"><div><b>${me.solved}</b><span>${T('позиций решено', 'positions solved')}</span></div><div><b>${me.solved ? pct + '%' : '—'}</b><span>${T('с первой попытки', 'on the first try')}</span></div><div><b>${me.streak.best || n}</b><span>${T('лучшая серия', 'best streak')}</span></div></div>`;
+}
+function iosHelp(forPush) {
+  return `<h2>${T('Установить на iPhone', 'Install on iPhone')}</h2>
+    ${forPush ? `<p class="rh-mute">${T('На iPhone напоминания приходят только из приложения на главном экране.', 'On iPhone, reminders only work from the app on the home screen.')}</p>` : ''}
+    <ol class="rh-steps"><li>${T('Открой сайт в <b>Safari</b>', 'Open the site in <b>Safari</b>')}</li>
+    <li>${T('Нажми <b>Поделиться</b>', 'Tap <b>Share</b>')} <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3v12M7 8l5-5 5 5M5 12v8h14v-8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></li>
+    <li>${T('Выбери <b>На экран «Домой»</b>', 'Choose <b>Add to Home Screen</b>')}</li>
+    <li>${T('Открой <b>Rapidhomies</b> с главного экрана', 'Open <b>Rapidhomies</b> from the home screen')}</li></ol>
+    <button class="btn big ghost" data-a="back">${T('Понятно', 'Got it')}</button>`;
+}
+function sheet(view, flag) {
+  close();
+  const w = document.createElement('div'); w.className = 'rh-wrap';
+  let body = '';
+  if (view === 'ios') body = iosHelp(flag);
+  else if (user) {
+    const canPush = !!VAPID && (pushSupported() || IOS);
+    body = `<div class="rh-who">${user.photoURL ? `<img src="${esc(user.photoURL)}" alt="" referrerpolicy="no-referrer">` : `<span class="rh-av big">${esc(((user.displayName || user.email || '?')[0]).toUpperCase())}</span>`}<div><b>${esc(user.displayName || (user.email || '').split('@')[0])}</b><small>${esc(user.email || '')}</small></div></div>
+      ${statsHTML()}
+      ${canPush ? (pushOn()
+        ? `<div class="rh-row"><span>🔔 ${T('Напоминание вечером, если не занимался', 'Evening reminder if you have not practised')}</span><button class="rh-link" data-a="pushoff">${T('Выключить', 'Turn off')}</button></div><button class="rh-link" data-a="pushtest">${T('Проверить напоминание', 'Test the reminder')}</button>`
+        : `<button class="btn big" data-a="push">🔔 ${T('Напоминать, чтобы не терять серию', 'Remind me so I keep my streak')}</button>`) : ''}
+      ${canInstall() ? `<button class="btn big ghost" data-a="install">📲 ${T('Установить приложение', 'Install the app')}</button>` : ''}
+      <button class="rh-link rh-out" data-a="out">${T('Выйти', 'Sign out')}</button>`;
+  } else if (!ON) {
+    body = `${statsHTML()}<p class="rh-mute">${T('Прогресс хранится на этом устройстве.', 'Progress is kept on this device.')}</p>
+      ${canInstall() ? `<button class="btn big" data-a="install">📲 ${T('Установить приложение', 'Install the app')}</button>` : ''}`;
+  } else {
+    const n = streakNow();
+    body = `<h2>${n ? T(`Сохрани серию: ${dayWord(n)}`, `Save your ${n}-day streak`) : T('Вход', 'Sign in')}</h2>
+      <p class="rh-mute">${T('Серия и прогресс сохранятся и будут на телефоне и компьютере.', 'Your streak and progress are saved and follow you to any device.')}</p>
+      ${INAPP ? `<p class="rh-warn">${T('Вход через Google не работает во встроенном браузере Instagram/Telegram. Открой сайт в Chrome или Safari, или войди по почте.', 'Google sign-in does not work inside the Instagram/Telegram browser. Open the site in Chrome or Safari, or use email.')}</p>` : ''}
+      <button class="rh-g" data-a="google"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"/></svg>${T('Продолжить с Google', 'Continue with Google')}</button>
+      <div class="rh-or"><span>${T('или почта', 'or email')}</span></div>
+      <form class="rh-form" novalidate>
+        <input type="email" name="email" autocomplete="email" placeholder="${T('Почта', 'Email')}" required>
+        <input type="password" name="pass" autocomplete="${mode === 'up' ? 'new-password' : 'current-password'}" placeholder="${mode === 'up' ? T('Придумай пароль (от 6 символов)', 'Choose a password (6+ characters)') : T('Пароль', 'Password')}" required minlength="6">
+        <button class="btn big" type="submit">${mode === 'up' ? T('Создать аккаунт', 'Create account') : T('Войти', 'Sign in')}</button>
+      </form>
+      <p class="rh-err" role="alert" hidden></p>
+      <p class="rh-alt">${mode === 'up' ? `${T('Уже есть аккаунт?', 'Have an account?')} <button class="rh-link" data-a="mode">${T('Войти', 'Sign in')}</button>` : `${T('Нет аккаунта?', 'No account?')} <button class="rh-link" data-a="mode">${T('Создать', 'Create one')}</button> · <button class="rh-link" data-a="reset">${T('Забыл пароль', 'Forgot password')}</button>`}</p>
+      ${canInstall() ? `<button class="rh-link" data-a="install">📲 ${T('Установить приложение', 'Install the app')}</button>` : ''}`;
+  }
+  w.innerHTML = `<div class="rh-back" data-a="x"></div><div class="rh-sheet" role="dialog" aria-modal="true"><button class="rh-x" data-a="x" aria-label="${T('Закрыть', 'Close')}">✕</button>${body}</div>`;
+  document.body.appendChild(w);
+  document.addEventListener('keydown', esc_);
+  const err = m => { const e = w.querySelector('.rh-err'); if (e) { e.textContent = m; e.hidden = !m; } };
+  const busy = (el, on) => { if (el) { el.disabled = on; el.classList.toggle('rh-busy', on); } };
+  w.onclick = async ev => {
+    const a = ev.target.closest('[data-a]'); if (!a) return;
+    const act = a.dataset.a;
+    if (act === 'x') return close();
+    if (act === 'back') return user || !ON ? sheet() : close();
+    if (act === 'mode') { mode = mode === 'up' ? 'in' : 'up'; return sheet(); }
+    if (act === 'install') return install();
+    if (act === 'push') { busy(a, true); await enablePush(); return sheetOpen() && view !== 'ios' ? sheet() : null; }
+    if (act === 'pushoff') { await disablePush(); return; }
+    if (act === 'pushtest') return testPush();
+    if (act === 'out') { await disablePush().catch(() => {}); await fb.auth().signOut(); close(); toast(T('Ты вышел', 'Signed out')); return; }
+    if (act === 'google') { err(''); busy(a, true); try { await google(); } catch (e) { err(errText(e)); } busy(a, false); return; }
+    if (act === 'reset') {
+      const em = w.querySelector('input[name=email]').value.trim();
+      if (!em) { err(T('Впиши почту, и я пришлю ссылку для нового пароля.', 'Type your email and I will send a reset link.')); return; }
+      try { await loadCore(); await fb.auth().sendPasswordResetEmail(em); err(''); toast(T('Ссылка отправлена на почту', 'Reset link sent')); } catch (e) { err(errText(e)); }
+    }
+  };
+  const f = w.querySelector('.rh-form');
+  if (f) f.onsubmit = async ev => {
+    ev.preventDefault(); err('');
+    const em = f.email.value.trim(), pw = f.pass.value;
+    if (!/^\S+@\S+\.\S+$/.test(em)) return err(errText({ code: 'auth/invalid-email' }));
+    if (pw.length < 6) return err(errText({ code: mode === 'up' ? 'auth/weak-password' : 'auth/missing-password' }));
+    const btn = f.querySelector('button'); busy(btn, true);
+    try { await emailAuth(mode, em, pw); } catch (e) { err(errText(e)); busy(btn, false); }
+  };
+  const first = w.querySelector('.rh-g, .btn, .rh-x'); if (first && matchMedia('(hover:hover)').matches) first.focus({ preventScroll: true });
+}
+
+// ---------------- nudges after a finished lesson (one at a time) ----------------
+const later = (k, days) => { const v = LSg('rh:later:' + k, null); return v && daysBetween(v, today()) < days; };
+function nudge(host) {
+  if (!host) return;
+  const n = streakNow();
+  let html = '', k = '';
+  if (ON && !user && !later('in', 1)) { k = 'in'; html = `<p><b>${n ? T(`🔥 ${dayWord(n)} подряд.`, `🔥 ${n}-day streak.`) : ''} ${T('Войди, чтобы не потерять серию.', 'Sign in so you never lose it.')}</b></p><div class="rh-nb"><button class="btn" data-n="in">${T('Войти', 'Sign in')}</button>`; }
+  else if (user && VAPID && (pushSupported() || IOS) && !pushOn() && !later('push', 3)) { k = 'push'; html = `<p><b>🔔 ${T('Напомнить вечером, если забудешь? Так серия не прервётся.', 'Remind you in the evening if you forget? That keeps the streak alive.')}</b></p><div class="rh-nb"><button class="btn" data-n="push">${T('Напоминать', 'Remind me')}</button>`; }
+  else if (canInstall() && !later('app', 3)) { k = 'app'; html = `<p><b>📲 ${T('Поставь Rapidhomies на главный экран: открывается в одно касание.', 'Put Rapidhomies on your home screen: one tap to open.')}</b></p><div class="rh-nb"><button class="btn" data-n="app">${T('Установить', 'Install')}</button>`; }
+  if (!k) return;
+  const el = document.createElement('div'); el.className = 'rh-nudge';
+  el.innerHTML = html + `<button class="btn ghost" data-n="no">${T('Не сейчас', 'Not now')}</button></div>`;
+  const at = host.querySelector('#more, .btn.big');
+  if (at) host.insertBefore(el, at); else host.appendChild(el);
+  el.onclick = ev => {
+    const b = ev.target.closest('[data-n]'); if (!b) return;
+    if (b.dataset.n === 'no') { LSs('rh:later:' + k, today()); el.remove(); return; }
+    el.remove();
+    if (b.dataset.n === 'in') sheet(); else if (b.dataset.n === 'push') enablePush(); else install();
+  };
+}
+
+// ---------------- boot ----------------
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
+if (standalone() && !LSg('rh:installed', false)) LSs('rh:installed', true);
+if (ON) {
+  const start = () => loadCore().then(f => {
+    f.auth().getRedirectResult().catch(e => { toast(errText(e)); });
+    f.auth().onAuthStateChanged(u => { if (u && sheetOpen()) { close(); toast(T('Готово, ты вошёл ✓', 'Signed in ✓')); } onUser(u); });
+  }).catch(e => console.warn('rh: firebase did not load', e));
+  // after the page has drawn, so the first screen is not slower
+  if (document.readyState === 'complete') setTimeout(start, 50); else addEventListener('load', () => setTimeout(start, 50));
+}
+document.addEventListener('DOMContentLoaded', pill);
+if (document.readyState !== 'loading') setTimeout(pill, 0);
+
+window.RHA = { track, seed, setChess, streakNow, nudge, refresh: () => { pill(); if (sheetOpen()) { const v = document.querySelector('.rh-steps') ? 'ios' : undefined; sheet(v); } }, open: () => sheet(), signedIn: () => !!user, enabled: ON };
+})();
