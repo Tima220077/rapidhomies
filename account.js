@@ -196,6 +196,10 @@ const ERR = {
   'auth/network-request-failed': ['Нет интернета. Попробуй ещё раз.', 'No connection. Try again.'],
   'auth/unauthorized-domain': ['Этот адрес сайта не добавлен в Firebase (Authorized domains).', 'This site address is not added in Firebase (Authorized domains).'],
   'auth/operation-not-allowed': ['Этот способ входа ещё не включён в Firebase.', 'This sign-in method is not enabled in Firebase yet.'],
+  'rh/wrong-password': ['Неверный пароль. Если входил через Google, нажми Google. Или «Забыл пароль».', 'Wrong password. If you used Google, press Google. Or "Forgot password".'],
+  'auth/popup-closed-by-user': ['Окно Google закрылось. Попробуй ещё раз.', 'The Google window closed. Try again.'],
+  'auth/web-storage-unsupported': ['Браузер блокирует вход. Открой сайт в Safari или Chrome.', 'This browser blocks sign-in. Open the site in Safari or Chrome.'],
+  'auth/internal-error': ['Google не ответил. Попробуй ещё раз или войди по почте.', 'Google did not answer. Try again or use email.'],
   'auth/account-exists-with-different-credential': ['Эта почта уже вошла другим способом. Попробуй Google или пароль.', 'This email used another sign-in method. Try Google or the password.'],
 };
 const errText = e => { const m = ERR[e && e.code]; return m ? T(m[0], m[1]) : T('Не получилось. Попробуй ещё раз.', 'Something went wrong. Try again.') + (e && e.code ? ` (${String(e.code).replace('auth/', '')})` : ''); };
@@ -213,11 +217,51 @@ async function google() {
     throw e;
   }
 }
-async function emailAuth(mode, email, pass) {
+// One Tap: Google shows its own small card "Continue as Tima" over the page. One tap signs in,
+// without a popup, a new tab or leaving the page, so it works the same on phones and computers.
+const GCLIENT = '291495870890-cb5invkim6kvu86a9kieck1020qgcjdc.apps.googleusercontent.com';
+let gsiReady = null;
+function oneTap() {
+  if (!ON || INAPP || user || EMU || !/^https:$/.test(location.protocol)) return;
+  gsiReady = gsiReady || script('https://accounts.google.com/gsi/client').then(() => {
+    google.accounts.id.initialize({
+      client_id: GCLIENT, itp_support: true, use_fedcm_for_prompt: true, cancel_on_tap_outside: false, context: 'signin',
+      callback: async r => {
+        try { await loadCore(); await fb.auth().signInWithCredential(fb.auth.GoogleAuthProvider.credential(r.credential)); }
+        catch (e) { toast(errText(e)); }
+      },
+    });
+  }).catch(() => { gsiReady = null; });
+  gsiReady.then(() => { try { if (!user) google.accounts.id.prompt(); } catch (e) {} });
+}
+// Email: one button. An existing account signs in; a new email gets an account at once.
+async function emailAuth(email, pass) {
   await loadCore();
   const a = fb.auth();
-  if (mode === 'up') await a.createUserWithEmailAndPassword(email, pass);
-  else await a.signInWithEmailAndPassword(email, pass);
+  try { await a.signInWithEmailAndPassword(email, pass); return 'in'; }
+  catch (e) {
+    if (!/invalid-credential|invalid-login-credentials|user-not-found|wrong-password/.test(e.code || '')) throw e;
+    try { await a.createUserWithEmailAndPassword(email, pass); return 'up'; }
+    catch (e2) { if (/email-already-in-use/.test(e2.code || '')) throw { code: 'rh/wrong-password' }; throw e2; }
+  }
+}
+
+// ---------------- leave an in-app browser (Instagram, Telegram, Facebook...) for the real one ----------------
+// Google does not allow sign-in inside those browsers. Android opens the link in the phone's browser through
+// an intent link; iPhone (iOS 17+) opens Safari through x-safari-https. The Chess.com name goes along.
+function realBrowserURL() {
+  const q = new URLSearchParams(); const n = me.chess || (document.querySelector('#u') || {}).value; if (n) q.set('u', n); q.set('in', '1');
+  return location.origin + '/?' + q.toString();
+}
+function openReal() {
+  const url = realBrowserURL();
+  if (ANDROID) location.href = 'intent://' + url.replace(/^https:\/\//, '') + '#Intent;scheme=https;S.browser_fallback_url=' + encodeURIComponent(url) + ';end';
+  else if (IOS) location.href = 'x-safari-' + url;
+  setTimeout(() => {
+    if (document.hidden) return;
+    const menu = () => toast(T('Нажми ⋯ вверху → «Открыть в браузере».', 'Tap ⋯ at the top → Open in browser.'));
+    try { navigator.clipboard.writeText(url).then(() => toast(T('Ссылка скопирована. Открой Safari или Chrome и вставь её.', 'Link copied. Open Safari or Chrome and paste it.')), menu); } catch (e) { menu(); }
+  }, 1500);
 }
 
 // ---------------- install as an app ----------------
@@ -301,7 +345,6 @@ function toast(msg, big) {
 }
 
 // ---------------- UI: the sheet (sign-in / profile / install help) ----------------
-let mode = 'in';
 const sheetOpen = () => !!document.querySelector('.rh-sheet');
 function close() { const s = document.querySelector('.rh-wrap'); if (s) s.remove(); document.removeEventListener('keydown', esc_); }
 function esc_(e) { if (e.key === 'Escape') close(); }
@@ -350,22 +393,23 @@ function sheet(view, flag) {
     const n = streakNow();
     body = `<h2>${n ? T(`Сохрани серию: ${dayWord(n)}`, `Save your ${n}-day streak`) : T('Вход', 'Sign in')}</h2>
       <p class="rh-mute">${T('Серия и прогресс сохранятся и будут на телефоне и компьютере.', 'Your streak and progress are saved and follow you to any device.')}</p>
-      ${INAPP ? `<p class="rh-warn">${T('Google-вход не работает внутри Instagram, Telegram, WhatsApp. Открой сайт в Safari или Chrome (меню ⋯ → «Открыть в браузере») или войди по почте.', 'Google sign-in does not work inside Instagram, Telegram or WhatsApp. Open the site in Safari or Chrome (menu ⋯ → Open in browser) or use email.')}</p>` : ''}
-      <button class="rh-g" data-a="google"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"/></svg>${T('Продолжить с Google', 'Continue with Google')}</button>
-      <p class="rh-hint">${T('Нет аккаунта? Google создаст его сам.', 'No account? Google creates one for you.')}</p>
+      ${INAPP ? `<button class="btn big" data-a="real">${IOS ? T('Открыть в Safari', 'Open in Safari') : T('Открыть в браузере', 'Open in the browser')}</button>
+      <p class="rh-hint">${T('Здесь Google-вход не работает. В браузере — в одно касание.', 'Google sign-in does not work here. In the browser it takes one tap.')}</p>` : `<button class="rh-g" data-a="google"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.2-.1-2.3-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.2-.1-2.3-.4-3.5z"/></svg>${T('Продолжить с Google', 'Continue with Google')}</button>
+      <p class="rh-hint">${T('Нет аккаунта? Google создаст его сам.', 'No account? Google creates one for you.')}</p>`}
       <div class="rh-or"><span>${T('или почта', 'or email')}</span></div>
       <form class="rh-form" novalidate>
         <input type="email" name="email" autocomplete="email" placeholder="${T('Почта', 'Email')}" required>
-        <input type="password" name="pass" autocomplete="${mode === 'up' ? 'new-password' : 'current-password'}" placeholder="${mode === 'up' ? T('Придумай пароль (от 6 символов)', 'Choose a password (6+ characters)') : T('Пароль', 'Password')}" required minlength="6">
-        <button class="btn big" type="submit">${mode === 'up' ? T('Создать аккаунт', 'Create account') : T('Войти', 'Sign in')}</button>
+        <input type="password" name="pass" autocomplete="current-password" placeholder="${T('Пароль (от 6 символов)', 'Password (6+ characters)')}" required minlength="6">
+        <button class="btn big${INAPP ? ' ghost' : ''}" type="submit">${T('Продолжить', 'Continue')}</button>
       </form>
       <p class="rh-err" role="alert" hidden></p>
-      <p class="rh-alt">${mode === 'up' ? `${T('Уже есть аккаунт?', 'Have an account?')} <button class="rh-link" data-a="mode">${T('Войти', 'Sign in')}</button>` : `${T('Нет аккаунта?', 'No account?')} <button class="rh-link" data-a="mode">${T('Создать', 'Create one')}</button> · <button class="rh-link" data-a="reset">${T('Забыл пароль', 'Forgot password')}</button>`}</p>
+      <p class="rh-alt">${T('Новая почта — аккаунт создастся сам.', 'New email? The account is made for you.')} <button class="rh-link" data-a="reset">${T('Забыл пароль', 'Forgot password')}</button></p>
       ${canInstall() ? `<button class="rh-link" data-a="install">📲 ${T('Установить приложение', 'Install the app')}</button>` : ''}`;
   }
   w.innerHTML = `<div class="rh-back" data-a="x"></div><div class="rh-sheet" role="dialog" aria-modal="true"><button class="rh-x" data-a="x" aria-label="${T('Закрыть', 'Close')}">✕</button>${body}</div>`;
   document.body.appendChild(w);
   document.addEventListener('keydown', esc_);
+  if (ON && !user && view !== 'ios') oneTap();
   const err = m => { const e = w.querySelector('.rh-err'); if (e) { e.textContent = m; e.hidden = !m; } };
   const busy = (el, on) => { if (el) { el.disabled = on; el.classList.toggle('rh-busy', on); } };
   w.onclick = async ev => {
@@ -373,12 +417,12 @@ function sheet(view, flag) {
     const act = a.dataset.a;
     if (act === 'x') return close();
     if (act === 'back') return user || !ON ? sheet() : close();
-    if (act === 'mode') { mode = mode === 'up' ? 'in' : 'up'; return sheet(); }
+    if (act === 'real') return openReal();
     if (act === 'install') return install();
     if (act === 'push') { busy(a, true); await enablePush(); return sheetOpen() && view !== 'ios' ? sheet() : null; }
     if (act === 'pushoff') { await disablePush(); return; }
     if (act === 'pushtest') return testPush();
-    if (act === 'out') { await disablePush().catch(() => {}); await fb.auth().signOut(); close(); toast(T('Ты вышел', 'Signed out')); return; }
+    if (act === 'out') { await disablePush().catch(() => {}); try { window.google && google.accounts && google.accounts.id.disableAutoSelect(); } catch (e) {} await fb.auth().signOut(); close(); toast(T('Ты вышел', 'Signed out')); return; }
     if (act === 'google') { err(''); busy(a, true); try { await google(); } catch (e) { err(errText(e)); } busy(a, false); return; }
     if (act === 'reset') {
       const em = w.querySelector('input[name=email]').value.trim();
@@ -391,9 +435,9 @@ function sheet(view, flag) {
     ev.preventDefault(); err('');
     const em = f.email.value.trim(), pw = f.pass.value;
     if (!/^\S+@\S+\.\S+$/.test(em)) return err(errText({ code: 'auth/invalid-email' }));
-    if (pw.length < 6) return err(errText({ code: mode === 'up' ? 'auth/weak-password' : 'auth/missing-password' }));
+    if (pw.length < 6) return err(errText({ code: pw ? 'auth/weak-password' : 'auth/missing-password' }));
     const btn = f.querySelector('button'); busy(btn, true);
-    try { await emailAuth(mode, em, pw); } catch (e) { err(errText(e)); busy(btn, false); }
+    try { const how = await emailAuth(em, pw); if (how === 'up') toast(T('Аккаунт создан ✓', 'Account created ✓')); } catch (e) { err(errText(e)); busy(btn, false); }
   };
   const first = w.querySelector('.rh-g, .btn, .rh-x'); if (first && matchMedia('(hover:hover)').matches) first.focus({ preventScroll: true });
 }
@@ -421,6 +465,14 @@ function nudge(host) {
 }
 
 // ---------------- boot ----------------
+// ?u=<chess name>&in=1 comes from the "Open in Safari / browser" button
+const QS = new URLSearchParams(location.search), ARRIVED = QS.get('in') === '1';
+if (QS.has('in') || QS.has('u')) {
+  const n = (QS.get('u') || '').slice(0, 60);
+  if (n) { const put = () => { const i = document.querySelector('#u'); if (i && !i.value) i.value = n; }; put(); document.addEventListener('DOMContentLoaded', put); setTimeout(put, 500); }
+  QS.delete('in'); QS.delete('u');
+  try { history.replaceState(null, '', location.pathname + (QS.toString() ? '?' + QS : '') + location.hash); } catch (e) {}
+}
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 }
@@ -430,7 +482,18 @@ if (ON) {
     const back = Date.now() - (+LSg('rh:redir', 0) || 0) < 10 * 60e3; LSs('rh:redir', 0);
     if (back) toast(T('Входим…', 'Signing in…'));
     f.auth().getRedirectResult().then(r => { if (r && r.user) toast(T('Готово, ты вошёл ✓', 'Signed in ✓')); else if (back && !f.auth().currentUser) toast(T('Вход не завершён. Попробуй ещё раз или войди по почте.', 'Sign-in did not finish. Try again or use email.')); }).catch(e => { toast(errText(e)); });
-    f.auth().onAuthStateChanged(u => { if (u && sheetOpen()) { close(); toast(T('Готово, ты вошёл ✓', 'Signed in ✓')); } onUser(u); });
+    let first = true;
+    f.auth().onAuthStateChanged(u => {
+      if (u && sheetOpen()) { close(); toast(T('Готово, ты вошёл ✓', 'Signed in ✓')); }
+      onUser(u);
+      if (first) {
+        first = false;
+        // came here from an in-app browser to sign in: open the sign-in right away
+        if (!u && ARRIVED) setTimeout(() => sheet(), 300);
+        // a guest who already practised: Google offers "Continue as …" by itself
+        else if (!u && (me.sessions > 0 || me.solved > 0)) oneTap();
+      }
+    });
   }).catch(e => console.warn('rh: firebase did not load', e));
   // after the page has drawn, so the first screen is not slower
   if (document.readyState === 'complete') setTimeout(start, 50); else addEventListener('load', () => setTimeout(start, 50));
