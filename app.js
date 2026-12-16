@@ -593,7 +593,7 @@ function home(note) {
   const few = dna.items.filter(i => !i.enough && i.cat !== 'time' && i.k > 0).map(i => C.CATS[i.cat].short.toLowerCase());
 
   shell(`
-  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div>
+  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div><button class="btn ghost small" id="opn2">♟ ${L('Дебюты', 'Openings')}</button>
 </header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
   ${tcLine() ? `<p class="band tcline">${esc(tcLine())}</p>` : ''}
@@ -651,7 +651,8 @@ function home(note) {
   $('#pzr').onchange = ev => { S.pzRating = ev.target.value; if (S.daily) S.daily.finished = true; save(); };
   $('#daily').onclick = () => dailyPuzzles(!!(S.daily && S.daily.date === today() && S.daily.finished));
   $('#older').onclick = () => moreGames();
-  $('#opn').onclick = () => openings();
+  $('#opn').onclick = () => go(openings);
+  $('#opn2').onclick = () => go(openings);
   $('#pgn2').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(morePGN); };
   navWire();
   $('#upd').onclick = () => begin(S.user, { update: true });
@@ -2278,7 +2279,10 @@ function openingsHome() {
     const line = b.dataset.line != null ? T.lines[+b.dataset.line] : null;
     // your own opening: start from the line you actually reach in your games
     const mine = !line && b.dataset.uci ? b.dataset.uci.split(' ') : null;
-    trainer(fam, b.dataset.color || sideOf(line ? line.name : fam), b.dataset.fen || null, line ? line.moves : mine);
+    const color = b.dataset.color || sideOf(line ? line.name : fam);
+    if (b.dataset.fen) return go(() => trainer(fam, color, b.dataset.fen, null)); // a position from your games: free board
+    const start = (line ? line.moves : mine || T.fam.get(fam).root || []).slice();
+    go(() => rep(fam, color, start)); // v50: an opening opens as a course (like Chessable), the free board is one tap away
   };
 }
 
@@ -2375,7 +2379,7 @@ function trainer(famName, color, startFen, startLine) {
   app.onclick = null;
   const TT = (trainerTok = {});
   const alive = () => trainerTok === TT && TT.sc === screenTok;
-  const T = openingTree(); const F = T.fam.get(famName);
+  const T = openingTree(); const F = T.fam.get(famName) || { name: famName, root: startLine || [], lines: [] };
   const st = { mode: 'explore', color, hist: [], fen: null, last: null, drillOk: 0, drillBad: 0, busy: false, watch: null, dtok: null };
   const rootMoves = startLine || F.root || [];
   st.base = startFen || new Chess().fen();
@@ -2432,9 +2436,11 @@ function trainer(famName, color, startFen, startLine) {
       $('.chips').innerHTML = chipsHTML(bookAt(fen), myTurn);
       wireChips();
       const b0 = bookAt(fen)[0];
-      if (st.mode === 'explore' && b0 && !st.sel) { for (const el of document.querySelectorAll('#bd .hint')) el.classList.remove('hint'); const q = $(`#bd [data-sq="${b0.u.slice(0, 2)}"]`); if (q) q.classList.add('hint'); }
+      if (st.mode === 'explore' && b0 && !st.sel) mainArrow(b0);
     }).catch(() => {});
   }
+  // explore: a green arrow shows the main book move (clearer than a lit square)
+  function mainArrow(b) { const bd = $('#bd'); if (bd && b && st.mode === 'explore' && !st.watch) setArrows(bd, [{ uci: b.u, c: 'best' }], st.color === 'b'); }
   function wireChips() { for (const c of document.querySelectorAll('.chip2')) c.onclick = () => play(c.dataset.u); }
 
   function render(msg, cls) {
@@ -2445,29 +2451,28 @@ function trainer(famName, color, startFen, startLine) {
     const myTurn = turn === st.color;
     const hl = st.last ? { [st.last.slice(0, 2)]: 'last', [st.last.slice(2, 4)]: 'last' } : {};
     if (st.sel) { hl[st.sel] = 'sel'; for (const m of ch.moves({ square: st.sel, verbose: true })) hl[m.to] = (hl[m.to] ? hl[m.to] + ' ' : '') + (m.captured ? 'cap' : 'dot'); }
-    if (st.mode === 'explore' && book[0] && !st.sel) { hl[book[0].u.slice(0, 2)] = (hl[book[0].u.slice(0, 2)] || '') + ' hint'; }
     const moves = st.hist.map((h, i) => (i % 2 === 0 ? `<b>${i / 2 + 1}.</b> ` : '') + esc(h.san)).join(' ');
     const custom = F.lines.some(l => l.custom) && /Alien/i.test((nm && nm.name) || (startLine ? 'Alien' : ''));
     shell(`
     <section class="band lesson">
-      <div class="lesson-head"><button class="btn ghost" id="oback">← ${L('Дебюты', 'Openings')}</button>
+      <div class="lesson-head"><button class="btn ghost" id="oback">← ${L('Назад', 'Back')}</button>
+        ${startFen ? '' : `<button class="btn small" id="olearn">🎓 ${L('Учить отсюда', 'Learn from here')}</button>`}
         <button class="pill soft swc" id="swc" title="${L('Сменить цвет', 'Switch colour')}">${st.color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')} ⇄</button></div>
       <div class="tabs" role="tablist">
-        <button class="tab ${st.mode === 'explore' ? 'on' : ''}" data-mode="explore">${L('Изучать', 'Explore')}</button>
+        <button class="tab ${st.mode === 'explore' ? 'on' : ''}" data-mode="explore">${L('Ходы', 'Moves')}</button>
         <button class="tab ${st.mode === 'drill' ? 'on' : ''}" data-mode="drill">${L('Тренировка', 'Drill')}</button>
         <button class="tab ${st.mode === 'watch' ? 'on' : ''}" data-mode="watch">${L('Варианты', 'Lines')}</button>
       </div>
-      ${startFen ? '' : `<button class="btn learnbtn" id="olearn">🎓 ${L('Выучить все линии отсюда', 'Learn all lines from here')}</button>`}
       <h2 class="oh">${nm ? esc(nm.name) : esc(famName)} ${nm ? `<small class="muted">${esc(nm.eco)}</small>` : ''}</h2>
       ${custom ? `<p class="note small">${L('Ветки после 6.Nxf7 добавлены вручную. Гамбит некорректен: после 7...e6 или 7...c5 лучше у чёрных. Хорош в блице.', 'Lines after 6.Nxf7 added by hand. Unsound: after 7...e6 or 7...c5 Black is better. Fun in blitz.')}</p>` : ''}
-      <p class="mvlist">${moves || '&nbsp;'}</p>
+      <p class="mvlist" id="tml">${moves || '&nbsp;'}</p>
       <div class="play"><div class="pcol"><div class="bwrap"><div id="bd">${boardHTML(st.fen, { flip: st.color === 'b', hl })}</div></div></div>
         <div class="side">
           <div id="msg" class="msg ${cls || ''}" role="status" aria-live="polite">${msg || defaultMsg(book, myTurn, turn)}</div>
           ${st.mode !== 'watch' && book.length ? `<div class="chips" style="margin-top:10px">${chipsHTML(book, myTurn)}</div><p class="muted small">${L('+ лучше белым · − лучше чёрным', '+ White better · − Black better')}</p>` : ''}
           ${st.mode === 'watch' ? `<input id="vfind" placeholder="${L('Найти вариант…', 'Find a variation…')}" autocomplete="off" value="${esc(st.vq || '')}"><div class="vlist" id="vlist"></div>` : ''}
           <div class="row">
-            <button class="btn ghost" id="undo" ${st.hist.length ? '' : 'disabled'}>↶ ${L('Назад', 'Undo')}</button>
+            <button class="btn ghost" id="undo" ${st.hist.length ? '' : 'disabled'}>↶ ${L('Отменить', 'Undo')}</button>
             ${st.mode === 'drill' ? `<button class="btn ghost" id="ohint">${L('Подсказка', 'Hint')}</button>` : `<button class="btn ghost" id="onext" ${book.length ? '' : 'disabled'}>${L('Ход', 'Next')} ▶</button>`}
             <button class="btn ghost" id="oreset">⟲ ${L('Сначала', 'Restart')}</button>
           </div>
@@ -2477,8 +2482,10 @@ function trainer(famName, color, startFen, startLine) {
     TT.sc = screenTok;
     if (keep) window.scrollTo(0, y);
     navWire();
-    $('#oback').onclick = () => openingsHome();
-    if ($('#olearn')) $('#olearn').onclick = () => { st.watch = null; st.dtok = null; rep(famName, st.color, st.hist.length > rootMoves.length ? st.hist.map(h => h.u) : rootMoves.slice()); };
+    $('#oback').onclick = () => navBack();
+    if ($('#olearn')) $('#olearn').onclick = () => { st.watch = null; st.dtok = null; const mv = st.hist.map(h => h.u), col = st.color; go(() => rep(famName, col, mv)); };
+    const tml = $('#tml'); if (tml) tml.scrollLeft = tml.scrollWidth;
+    if (st.mode === 'explore' && !st.sel && !st.watch && book[0]) mainArrow(book[0]);
     $('#swc').onclick = () => { st.color = st.color === 'w' ? 'b' : 'w'; st.sel = null; st.watch = null; if (st.mode === 'drill') { reset(); render(); drillStep(); } else render(); };
     for (const t of document.querySelectorAll('.tab')) t.onclick = () => {
       const from = st.mode; st.mode = t.dataset.mode; st.sel = null;
@@ -2529,10 +2536,10 @@ function trainer(famName, color, startFen, startLine) {
     };
   }
   function defaultMsg(book, myTurn, turn) {
-    if (!book.length) return L(`Книга закончилась на ${Math.ceil(st.hist.length / 2)}-м ходу. «🎓 Выучить» продолжит линию ходами Stockfish.`, `The book ends at move ${Math.ceil(st.hist.length / 2)}. «🎓 Learn» continues the line with Stockfish moves.`);
+    if (!book.length) return L(`Книга закончилась на ${Math.ceil(st.hist.length / 2)}-м ходу.`, `The book ends at move ${Math.ceil(st.hist.length / 2)}.`) + (startFen ? '' : L(' Кнопка «🎓 Учить отсюда» вверху сделает курс с этой позиции, дальше ходы Stockfish.', ' «🎓 Learn from here» at the top makes a course from this position, with Stockfish moves after the book.'));
     if (st.mode === 'drill') return myTurn ? L('Твой ход по теории.', 'Your book move.') : L('Соперник думает…', 'Opponent is thinking…');
     if (st.mode === 'watch') return L('Выбери вариант.', 'Pick a line.');
-    return L(`Ход ${turn === 'w' ? 'белых' : 'чёрных'}. Главный ход подсвечен.`, `${turn === 'w' ? 'White' : 'Black'} to move. Main move highlighted.`);
+    return L(`Ход ${turn === 'w' ? 'белых' : 'чёрных'}. Стрелка — главный ход; можно любой из вариантов ниже.`, `${turn === 'w' ? 'White' : 'Black'} to move. Arrow: the main move; or pick one below.`);
   }
   async function play(u, slid) {
     if (st.busy || !alive()) return;
@@ -2561,7 +2568,7 @@ function trainer(famName, color, startFen, startLine) {
       return drillStep();
     }
     let msg, mcls = 'ok';
-    if (!inBook && book.length) { msg = L(`<b>${esc(mv.san)}</b> — этого хода нет в книге. Здесь обычно играют ${names(good.slice(0, 3))}. Нажми «Назад», чтобы вернуться.`, `<b>${esc(mv.san)}</b> is not in the book. Here people usually play ${names(good.slice(0, 3))}. Press Undo to go back.`); mcls = 'bad'; }
+    if (!inBook && book.length) { msg = L(`<b>${esc(mv.san)}</b> — этого хода нет в книге. Здесь обычно играют ${names(good.slice(0, 3))}. Нажми «↶ Отменить», чтобы вернуться.`, `<b>${esc(mv.san)}</b> is not in the book. Here people usually play ${names(good.slice(0, 3))}. Press Undo to go back.`); mcls = 'bad'; }
     else {
       const warn = hit && hit.tag === 'dub' ? L(` Осторожно: Stockfish считает этот ход слабым (${wpawns(hit.cp, f0)}).`, ` Careful: Stockfish rates this move as weak (${wpawns(hit.cp, f0)}).`) : '';
       if (warn) mcls = 'mid';
@@ -2619,7 +2626,7 @@ function trainer(famName, color, startFen, startLine) {
       render(L(`Показываю: <b>${esc(v.name)}</b>`, `Showing: <b>${esc(v.name)}</b>`), 'mid');
     }
     st.watch = null;
-    render(L(`<b>${esc(v.name)}</b> (${esc(v.eco)}). Переключись на «Изучать», чтобы продолжить отсюда, или выбери другой вариант.`, `<b>${esc(v.name)}</b> (${esc(v.eco)}). Switch to Explore to continue from here, or pick another variation.`), 'ok');
+    render(L(`<b>${esc(v.name)}</b> (${esc(v.eco)}). Открой «Ходы», чтобы продолжить отсюда, или выбери другой вариант.`, `<b>${esc(v.name)}</b> (${esc(v.eco)}). Switch to Explore to continue from here, or pick another variation.`), 'ok');
   }
   render();
   evalChips();
@@ -2862,7 +2869,8 @@ function lineState(color, moves) {
   for (const c of cs) { const v = cardGet(c.k); if (!v) nw++; else { if (v.due <= now) due++; else next = Math.min(next, v.due); lv = Math.min(lv, v.lv); } }
   return { total: cs.length, nw, due, lv: lv === 9 ? 0 : lv, next };
 }
-function courseOf(ck) { const c = rep0().courses[ck]; if (!c) return null; const lines = repTree(c.color, c.start).map(l => repLine(ck, l)); return { ck, c, lines }; }
+const REPTMP = {}; // an opened but not yet started course: shown, not saved, so «Мои курсы» holds only what you learn
+function courseOf(ck) { const c = rep0().courses[ck] || REPTMP[ck]; if (!c) return null; const lines = repTree(c.color, c.start).map(l => repLine(ck, l)); return { ck, c, lines }; }
 function courseName(c) { const T = openingTree(); const ch = new Chess(); let nm = null; try { for (const u of c.start) { mkU(ch, u); const x = T.named.get(pkey(ch.fen())); if (x) nm = x.name; } } catch (e) {} return nm || c.fam || L('Мой дебют', 'My opening'); }
 function courseAdd(fam, color, start) {
   const R = rep0(); const ck = color + ':' + start.join(' ');
@@ -2892,63 +2900,87 @@ function sanLine(moves, from, upto) {
 
 async function rep(fam, color, start) {
   app.onclick = null;
-  shell(`${navHTML('open')}<section class="band"><div class="card"><p>${L('Загружаю книгу дебютов…', 'Loading the opening book…')}</p></div></section>`);
-  navWire();
-  const my = screenTok;
-  try { await pgLoad(); } catch (e) { if (screenTok === my) openingsHome(); return; }
-  if (screenTok !== my) return;
-  repHome(courseAdd(fam, color, start));
+  const ck = color + ':' + start.join(' ');
+  if (!PG) {
+    shell(`${navHTML('open')}<section class="band"><div class="card"><p>${L('Загружаю книгу ходов…', 'Loading the move book…')}</p></div></section>`);
+    navWire();
+    const my = screenTok;
+    try { await Promise.race([pgLoad(), sleep(12000)]); } catch (e) {}
+    if (screenTok !== my) return;
+  }
+  if (!rep0().courses[ck]) REPTMP[ck] = { fam, color, start: start.slice(), made: Date.now() };
+  repHome(ck);
 }
+const courseSaved = ck => !!rep0().courses[ck];
+const courseKeep = ck => { if (!courseSaved(ck) && REPTMP[ck]) { const c = REPTMP[ck]; courseAdd(c.fam, c.color, c.start); } };
 let REPDEL = null;
 function repHome(ck) {
   app.onclick = null;
-  const K = courseOf(ck); if (!K) return openingsHome();
+  const K = courseOf(ck); if (!K) return navBack();
   const { c, lines } = K;
   const name = courseName(c);
+  const saved = courseSaved(ck);
+  const flip = c.color === 'b';
   const sts = lines.map(l => lineState(c.color, l.moves));
   const nNew = sts.filter(s => s.nw).length, nDue = sts.reduce((a, s) => a + s.due, 0);
   const learned = sts.filter(s => !s.nw).length;
-  const deep = Math.max(...lines.map(l => Math.ceil(l.moves.length / 2)));
+  const deep = lines.length ? Math.max(...lines.map(l => Math.ceil(l.moves.length / 2))) : 0;
   const myMoves = new Set(); for (const l of lines) for (const x of cardsOf(c.color, l.moves)) myMoves.add(x.k);
-  const next = Math.min(...sts.map(s => s.next));
-  const endTxt = l => l.end === 'eng' ? L('+ Stockfish', '+ Stockfish') : l.end === 'cap' ? '' : L('конец книги', 'end of book');
+  const next = Math.min(Infinity, ...sts.map(s => s.next));
   const order = lines.map((l, i) => i).sort((a, b) => lines[b].p - lines[a].p);
-  const stTxt = s => s.nw ? `<span class="tag new">${L('новая', 'new')}</span>` : s.due ? `<span class="tag due">${L('пора повторить', 'due')}</span>` : `<span class="tag ok">${L(`уровень ${s.lv}`, `level ${s.lv}`)}</span>`;
+  const firstNew = order.find(j => sts[j].nw);
+  const ch0 = new Chess(); for (const u of c.start) mkU(ch0, u);
+  const lastU = c.start[c.start.length - 1];
+  const stTxt = s => s.nw ? `<span class="tag new">${L('новая', 'new')}</span>` : s.due ? `<span class="tag due">${L('пора повторить', 'due')}</span>` : `<span class="tag ok">✓ ${L(`уровень ${s.lv}`, `level ${s.lv}`)}</span>`;
+  const pct = lines.length ? Math.round(learned / lines.length * 100) : 0;
+  // one main action, like Chessable: review what is due, else learn the next line, else quiz
+  const main = nDue ? `<button class="btn big" id="rrev">${L(`Повторить ${nDue} ${C.plural(nDue, 'ход', 'хода', 'ходов')}`, `Review ${nDue} move${nDue > 1 ? 's' : ''}`)}</button>`
+    : nNew ? `<button class="btn big" id="rnew">${learned ? L('Учить следующую линию', 'Learn the next line') : L('Начать учить', 'Start learning')}</button>`
+    : learned ? `<button class="btn big" id="rmix">${L('Проверить себя', 'Test yourself')}</button>` : `<p class="muted">${L('Для этой позиции в книге нет линий. Открой свободную доску.', 'No book lines from here. Open the free board.')}</p>`;
   shell(`${navHTML('open')}
-  <section class="band"><div class="card focus">
-    <div class="lesson-head"><button class="btn ghost" id="rback">← ${L('Дебюты', 'Openings')}</button><span class="pill soft">${c.color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')}</span></div>
-    <p class="kicker">${L('Курс дебюта', 'Opening course')}</p>
-    <h2>${esc(name)}</h2>
-    <p class="muted small">${L(`${lines.length} ${C.plural(lines.length, 'линия', 'линии', 'линий')} до ${deep}-го хода · ${myMoves.size} твоих ходов · выучено линий: ${learned}`, `${lines.length} lines up to move ${deep} · ${myMoves.size} moves of yours · learned: ${learned}`)}</p>
+  <section class="band"><div class="card focus course">
+    <div class="lesson-head"><button class="btn ghost" id="rback">← ${L('Дебюты', 'Openings')}</button><button class="pill soft swc" id="rswc">${c.color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')} ⇄</button></div>
+    <div class="chead"><div class="cbd">${boardHTML(ch0.fen(), { small: true, flip, hl: lastU ? { [lastU.slice(0, 2)]: 'last', [lastU.slice(2, 4)]: 'last' } : {} })}</div>
+    <div><p class="kicker">${L('Курс дебюта', 'Opening course')}</p><h2>${esc(name)}</h2>
+    <p class="muted small">${L(`${lines.length} ${C.plural(lines.length, 'линия', 'линии', 'линий')} · до ${deep}-го хода · ${myMoves.size} ${C.plural(myMoves.size, 'твой ход', 'твоих хода', 'твоих ходов')}`, `${lines.length} lines · to move ${deep} · ${myMoves.size} moves of yours`)}</p></div></div>
+    <div class="cprog"><span>${L(`Выучено ${learned} из ${lines.length}`, `Learned ${learned} of ${lines.length}`)}</span><span class="wtrack"><span class="wfill" style="width:${pct}%"></span></span></div>
+    ${main}
     <div class="row">
-      ${nDue ? `<button class="btn" id="rrev">${L(`Повторить: ${nDue} ${C.plural(nDue, 'ход', 'хода', 'ходов')}`, `Review ${nDue} move${nDue > 1 ? 's' : ''}`)}</button>` : ''}
-      ${nNew ? `<button class="btn ${nDue ? 'ghost' : ''}" id="rnew">${L('Учить новую линию', 'Learn a new line')}</button>` : ''}
-      ${learned ? `<button class="btn ghost" id="rmix">${L('Проверить себя вразнобой', 'Quiz me, random lines')}</button>` : ''}
+      ${nDue && nNew ? `<button class="btn ghost" id="rnew">${L('Учить новую линию', 'Learn a new line')}</button>` : ''}
+      ${learned && (nDue || nNew) ? `<button class="btn ghost" id="rmix">${L('Проверить себя', 'Test yourself')}</button>` : ''}
+      <button class="btn ghost" id="rfree">♟ ${L('Свободная доска', 'Free board')}</button>
     </div>
-    ${!nDue && !nNew ? `<p class="muted small">${L(`Всё выучено. Следующий повтор ${isFinite(next) ? inWhen(next) : ''}.`, `All learned. Next review ${isFinite(next) ? inWhen(next) : ''}.`)}</p>` : ''}
+    <p class="muted small">${!nDue && !nNew && isFinite(next) ? L(`Всё выучено. Следующий повтор ${inWhen(next)}.`, `All learned. Next review ${inWhen(next)}.`) : L('Как учим: смотришь ход по стрелке → повторяешь → играешь по памяти. Потом повтор через 4 ч, 1, 3 и 7 дней.', 'How it works: watch the move (arrow) → copy it → play it from memory. Then reviews after 4 h, 1, 3 and 7 days.')}</p>
   </div></section>
   <section class="band"><h2 class="h">${L('Линии', 'Lines')}</h2><div class="olist">
-    ${order.map(i => [lines[i], i]).map(([l, i]) => `<button class="orow rline" data-li="${i}"><span class="oname"><b>${esc(sanLine(l.moves, c.start.length) || sanLine(l.moves, 0))}</b><small>${stTxt(sts[i])} · ${L(`до ${Math.ceil(l.moves.length / 2)}-го хода`, `to move ${Math.ceil(l.moves.length / 2)}`)} · ${Math.round(l.p * 100)}% ${L('партий', 'of games')}${endTxt(l) ? ' · ' + endTxt(l) : ''}</small></span></button>`).join('')}
+    ${order.map(i => `<button class="orow rline" data-li="${i}"><span class="oname"><b>${esc(sanLine(lines[i].moves, c.start.length) || sanLine(lines[i].moves, 0))}</b><small>${stTxt(sts[i])} · ${L(`до ${Math.ceil(lines[i].moves.length / 2)}-го хода`, `to move ${Math.ceil(lines[i].moves.length / 2)}`)} · ${L(`встречается в ${Math.max(1, Math.round(lines[i].p * 100))}% партий`, `${Math.max(1, Math.round(lines[i].p * 100))}% of games`)}</small></span><span class="go">${sts[i].nw ? L('Учить', 'Learn') : L('Повторить', 'Review')} ›</span></button>`).join('')}
   </div>
-  <p class="muted small">${L('Ответы соперника — те, что встречаются хотя бы в 12% партий книги. % у линии — как часто до неё доходят.', 'Replies shown: those in at least 12% of book games. % on a line: how often games reach it.')}</p>
-  <button class="btn ghost small" id="rdel">${REPDEL === ck ? L('Точно убрать? Нажми ещё раз', 'Sure? Press again') : L('Убрать курс', 'Remove course')}</button></section>`, () => repHome(ck));
+  <p class="muted small">${L('В курсе ответы соперника, которые встречаются хотя бы в 12% партий книги. Дальше книги ходы Stockfish.', 'The course has the replies seen in at least 12% of book games. Past the book: Stockfish moves.')}</p>
+  ${saved ? `<button class="btn ghost small" id="rdel">${REPDEL === ck ? L('Точно убрать? Нажми ещё раз', 'Sure? Press again') : L('Убрать курс из «Мои курсы»', 'Remove from My courses')}</button>` : ''}</section>`, () => repHome(ck));
   navWire();
-  $('#rback').onclick = () => openingsHome();
-  if ($('#rnew')) $('#rnew').onclick = () => { const i = order.find(j => sts[j].nw); repRun(ck, [i], 'learn'); };
-  if ($('#rrev')) $('#rrev').onclick = () => repRun(ck, order.filter(j => sts[j].due), 'review');
-  if ($('#rmix')) $('#rmix').onclick = () => repRun(ck, null, 'mix');
-  $('#rdel').onclick = () => {
+  $('#rback').onclick = () => navBack();
+  $('#rswc').onclick = () => { const col = c.color === 'w' ? 'b' : 'w'; const nk = col + ':' + c.start.join(' '); if (!rep0().courses[nk]) REPTMP[nk] = { fam: c.fam, color: col, start: c.start.slice(), made: Date.now() }; NAV.fns[NAV.d] = () => repHome(nk); repHome(nk); };
+  const run = (q, m, all) => go(() => repRun(ck, q, m, all));
+  if ($('#rnew')) $('#rnew').onclick = () => run([firstNew], 'learn');
+  if ($('#rrev')) $('#rrev').onclick = () => run(order.filter(j => sts[j].due), 'review');
+  if ($('#rmix')) $('#rmix').onclick = () => run(null, 'mix');
+  $('#rfree').onclick = () => go(() => trainer(c.fam, c.color, null, c.start.slice()));
+  if ($('#rdel')) $('#rdel').onclick = () => {
     if (REPDEL !== ck) { REPDEL = ck; return repHome(ck); }
     REPDEL = null; delete rep0().courses[ck]; repSave(); opMark('opc', hk('c|' + ck), '');
-    openingsHome();
+    REPTMP[ck] = { fam: c.fam, color: c.color, start: c.start.slice(), made: Date.now() };
+    repHome(ck);
   };
-  for (const b of document.querySelectorAll('.rline')) b.onclick = () => { const i = +b.dataset.li; repRun(ck, [i], sts[i].nw ? 'learn' : 'review', true); };
+  for (const b of document.querySelectorAll('.rline')) b.onclick = () => { const i = +b.dataset.li; run([i], sts[i].nw ? 'learn' : 'review', true); };
 }
 
+// keep the current move of a one-line move list in view (phone)
+function mlScroll(ml) { const cur = ml.querySelector('.mv.fut, .mv:last-child'); const t = cur ? cur.offsetLeft - ml.clientWidth / 2 : ml.scrollWidth; ml.scrollLeft = Math.max(0, t); }
 // one training screen: learn (watch + copy, then from memory), review (due moves only), mix (random learned lines)
 function repRun(ck, queue, mode, all) {
   app.onclick = null;
-  const K = courseOf(ck); if (!K) return openingsHome();
+  const K = courseOf(ck); if (!K) return navBack();
+  courseKeep(ck); // learning starts: now the course goes to «Мои курсы»
   const { c } = K; const color = c.color, flip = color === 'b';
   const name = courseName(c);
   const learnedIdx = () => K.lines.map((l, i) => i).filter(i => !lineState(color, K.lines[i].moves).nw);
@@ -2956,7 +2988,12 @@ function repRun(ck, queue, mode, all) {
   const st = { q: mode === 'mix' ? [pickMix()] : queue.slice(), qi: 0, stage: mode === 'learn' ? 1 : 2, li: null, line: null, i: 0, fen: null, sel: null, busy: false, tok: {}, miss: 0, errs: 0, bad: new Set(), done: 0, wrongs: 0, redo: new Set(), from: 0, quiz: null, graded: new Set() };
   const mine = i => (i % 2 === 0) === (color === 'w');
   const say = (h, cl) => { const m = $('#msg'); if (m) { m.innerHTML = h; m.className = 'msg ' + (cl || ''); } };
-  const row = h => { const r = $('#crow'); if (r) r.innerHTML = h; };
+  const row = h => { const r = $('#crow'); if (!r) return; r.innerHTML = h; requestAnimationFrame(() => {
+    // phone: the buttons sit in a fixed bar; leave room under the text and scroll it above the bar
+    const m = $('#msg'), ls = r.closest('.lesson'); if (!m || !ls || getComputedStyle(r).position !== 'fixed') return;
+    ls.style.paddingBottom = h ? (r.offsetHeight + 24) + 'px' : '';
+    const d = m.getBoundingClientRect().bottom - r.getBoundingClientRect().top + 8; if (h && d > 0) window.scrollBy({ top: d, behavior: 'smooth' });
+  }); };
   const fenAt = i => { const ch = new Chess(); for (let k = 0; k < i; k++) mkU(ch, st.line.moves[k]); return ch.fen(); };
   const sanAt = i => { const ch = new Chess(fenAt(i)); return mkU(ch, st.line.moves[i]).san; };
   const keyAt = i => cardKey(color, fenAt(i), st.line.moves[i]);
@@ -2966,19 +3003,20 @@ function repRun(ck, queue, mode, all) {
   const shareTxt = i => { const s = st.line.srcAll[i], sh = st.line.shAll[i]; return s === 'eng' ? L('ход Stockfish', 'Stockfish move') : s === 'book' && sh < 1 ? L(`${Math.round(sh * 100)}% партий книги`, `${Math.round(sh * 100)}% of book games`) : ''; };
   const whyAt = i => whyMove(fenAt(i), st.line.moves[i], i ? st.line.moves[i - 1] : null).join(' ');
   const moveList = () => st.line.moves.map((u, i) => { const show = st.stage === 1 || i < st.i; const cls = i < st.i ? (mine(i) ? 'mv me' : 'mv') : 'mv fut'; return `<span class="${cls}${st.bad.has(i) ? ' bad' : ''}">${i % 2 === 0 ? `<b>${i / 2 + 1}.</b>` : ''}${show ? esc(SN(sanAt(i))) : '…'}</span>`; }).join(' ');
-  const paint = (arrows, last) => { const bd = $('#bd'); if (!bd) return; paintBoard(bd, st.fen, { flip, hl: Object.assign(last ? { [last.slice(0, 2)]: 'last', [last.slice(2, 4)]: 'last' } : {}, st.sel ? { [st.sel]: 'sel' } : {}) }); setArrows(bd, arrows, flip); const ml = $('#cml'); if (ml) ml.innerHTML = moveList(); };
-  const title = () => mode === 'learn' ? (st.stage === 1 ? L('1. Смотри и повторяй', '1. Watch and copy') : L('2. По памяти', '2. From memory')) : mode === 'mix' ? L(`Вразнобой · линий: ${st.done}`, `Random · lines: ${st.done}`) : L(`Повторение · линия ${Math.min(st.qi + 1, st.q.length)} из ${st.q.length}`, `Review · line ${Math.min(st.qi + 1, st.q.length)} of ${st.q.length}`);
+  const paint = (arrows, last) => { const bd = $('#bd'); if (!bd) return; paintBoard(bd, st.fen, { flip, hl: Object.assign(last ? { [last.slice(0, 2)]: 'last', [last.slice(2, 4)]: 'last' } : {}, st.sel ? { [st.sel]: 'sel' } : {}) }); setArrows(bd, arrows, flip); const ml = $('#cml'); if (ml) { ml.innerHTML = moveList(); mlScroll(ml); } const k = $('#ckick'); if (k) k.textContent = title(); };
+  const nMineAll = () => cardsOf(color, st.line.moves).filter(x => x.i >= st.from);
+  const prog = () => { const a = nMineAll(); const d = a.filter(x => x.i < st.i).length; return `${L('ход', 'move')} ${Math.min(d + 1, a.length)}/${a.length}`; };
+  const title = () => (mode === 'learn' ? (st.stage === 1 ? L('Шаг 1 · смотри и повторяй', 'Step 1 · watch and copy') : L('Шаг 2 · по памяти', 'Step 2 · from memory')) : mode === 'mix' ? L(`Проверка · линия ${st.done + 1}`, `Test · line ${st.done + 1}`) : L(`Повтор · линия ${Math.min(st.qi + 1, st.q.length)}/${st.q.length}`, `Review · line ${Math.min(st.qi + 1, st.q.length)}/${st.q.length}`)) + ' · ' + prog();
   function screen() {
     shell(`<section class="band lesson">
-      <div class="lesson-head"><button class="btn ghost" id="cback">← ${L('Курс', 'Course')}</button><span class="pill soft">${color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')}</span></div>
-      <p class="kicker" id="ckick">${title()}</p>
-      <h2 class="oh">${esc(name)}</h2>
+      <div class="lesson-head"><button class="btn ghost" id="cback">← ${L('Курс', 'Course')}</button><span class="ltitle" id="ckick">${title()}</span></div>
+      <h2 class="oh">${esc(name)} <small class="muted">${color === 'w' ? L('белыми', 'White') : L('чёрными', 'Black')}</small></h2>
       <p class="mvlist" id="cml">${moveList()}</p>
       <div class="play"><div class="pcol"><div class="bwrap"><div id="bd">${boardHTML(st.fen, { flip })}</div></div></div>
         <div class="side"><div id="msg" class="msg" role="status" aria-live="polite"></div><div class="row" id="crow"></div></div></div>
     </section>`, () => screen());
     TOK = screenTok;
-    $('#cback').onclick = () => repHome(ck);
+    $('#cback').onclick = () => navBack();
     wire(); paint(null, st.i ? st.line.moves[st.i - 1] : null); step();
   }
   let TOK = 0;
@@ -3088,7 +3126,7 @@ function repRun(ck, queue, mode, all) {
   function lineDone() {
     st.tok = {};
     const nMine = cardsOf(color, st.line.moves).filter(x => x.i >= st.from).length;
-    const contBtn = st.line.end !== 'over' ? `<button class="btn ghost" id="ccont">${L('Продолжить линию ▶', 'Continue the line ▶')}</button>` : '';
+    const contBtn = st.line.end !== 'over' ? `<button class="btn ghost" id="ccont">${L('Дальше по линии ▶', 'Extend the line ▶')}</button>` : '';
     const endNote = st.line.end === 'eng' ? L('Дальше книги ходы Stockfish.', 'Past the book: Stockfish moves.') : st.line.end === 'theory' ? L(`Книга закончилась на ${Math.ceil(st.line.moves.length / 2)}-м ходу.`, `The book ends at move ${Math.ceil(st.line.moves.length / 2)}.`) : '';
     if (mode === 'learn' && st.stage === 1) {
       say(L(`<b>Линия пройдена: ${nMine} ${C.plural(nMine, 'твой ход', 'твоих хода', 'твоих ходов')}.</b> ${endNote}<br>Теперь то же самое по памяти.`, `<b>Line done: ${nMine} moves of yours.</b> ${endNote}<br>Now the same from memory.`), 'ok');
@@ -3101,12 +3139,12 @@ function repRun(ck, queue, mode, all) {
     if (mode === 'learn') {
       // learning ends: every move of the line gets its first level (back in 4 h); a move you missed comes back the same way
       for (const x of cardsOf(color, st.line.moves)) if (x.i >= st.from) { const v = cardGet(x.k); if (!v || !v.lv) cardGrade(x.k, true); else if (st.bad.has(x.i)) cardGrade(x.k, false); }
-      if (st.errs) { say(L(`Ошибок: <b>${st.errs}</b>. Пройди по памяти ещё раз — так запоминается быстрее.`, `Mistakes: <b>${st.errs}</b>. Run it from memory once more — it sticks faster.`), 'mid'); row(`<button class="btn" id="cagain">↺ ${L('Ещё раз по памяти', 'Again from memory')}</button><button class="btn ghost" id="cnext">${L('К курсу', 'Course')}</button>`); $('#cagain').onclick = () => restartLine(); $('#cnext').onclick = () => repHome(ck); return; }
+      if (st.errs) { say(L(`Ошибок: <b>${st.errs}</b>. Пройди по памяти ещё раз — так запоминается быстрее.`, `Mistakes: <b>${st.errs}</b>. Run it from memory once more — it sticks faster.`), 'mid'); row(`<button class="btn" id="cagain">↺ ${L('Ещё раз по памяти', 'Again from memory')}</button><button class="btn ghost" id="cnext">${L('К курсу', 'Course')}</button>`); $('#cagain').onclick = () => restartLine(); $('#cnext').onclick = () => navBack(); return; }
       say(L(`<b>🎯 Линия выучена.</b> ${endNote} Повтор через 4 часа, потом через 1, 3, 7 дней — пока без ошибок.`, `<b>🎯 Line learned.</b> ${endNote} Review in 4 hours, then 1, 3, 7 days — while you make no mistakes.`), 'ok');
       const nxt = K.lines.map((l, i) => i).sort((a, b) => K.lines[b].p - K.lines[a].p).find(i => lineState(color, K.lines[i].moves).nw);
       row(`${nxt != null ? `<button class="btn" id="cnl">${L('Следующая линия', 'Next line')}</button>` : `<button class="btn" id="cnext">${L('К курсу', 'Course')}</button>`}${contBtn}`);
       if ($('#cnl')) $('#cnl').onclick = () => { st.q = [nxt]; st.qi = 0; st.stage = 1; st.from = 0; startLine(); };
-      if ($('#cnext')) $('#cnext').onclick = () => repHome(ck);
+      if ($('#cnext')) $('#cnext').onclick = () => navBack();
       wireCont();
       return;
     }
@@ -3117,7 +3155,7 @@ function repRun(ck, queue, mode, all) {
       say(st.errs ? L(`Ошибок: <b>${st.errs}</b>. Эти ходы вернутся через 4 часа.`, `Mistakes: <b>${st.errs}</b>. Those moves come back in 4 hours.`) : L('✅ Линия без ошибок.', '✅ Clean line.'), st.errs ? 'mid' : 'ok');
       row(`<button class="btn" id="cmore">${L('Ещё линия', 'Another line')}</button><button class="btn ghost" id="cnext">${L('К курсу', 'Course')}</button>${contBtn}`);
       $('#cmore').onclick = () => { st.q = [pickMix()]; st.qi = 0; startLine(); };
-      $('#cnext').onclick = () => repHome(ck);
+      $('#cnext').onclick = () => navBack();
       wireCont();
       return;
     }
@@ -3132,7 +3170,7 @@ function repRun(ck, queue, mode, all) {
     const left = K.lines.map(l => lineState(color, l.moves)); const nx = Math.min(...left.map(s => s.next));
     say(L(`<b>Повторение готово.</b> Ошибок: ${st.wrongs}. ${isFinite(nx) ? `Следующий повтор ${inWhen(nx)}.` : ''}`, `<b>Review done.</b> Mistakes: ${st.wrongs}. ${isFinite(nx) ? `Next review ${inWhen(nx)}.` : ''}`), st.wrongs ? 'mid' : 'ok');
     row(`<button class="btn" id="cnext">${L('К курсу', 'Course')}</button>${contBtn}`);
-    $('#cnext').onclick = () => repHome(ck);
+    $('#cnext').onclick = () => navBack();
     wireCont();
   }
   function wireCont() {
@@ -3148,7 +3186,7 @@ function repRun(ck, queue, mode, all) {
     };
   }
   function restartLine() { st.i = 0; st.errs = 0; st.miss = 0; st.bad = new Set(); st.fen = new Chess().fen(); st.sel = null; screen(); }
-  if (mode === 'mix' && st.q[0] == null) return repHome(ck);
+  if (mode === 'mix' && st.q[0] == null) return navBack();
   startLine();
 }
 // the openings page: your courses with what is due
@@ -3162,7 +3200,7 @@ function repCoursesFill() {
   el.innerHTML = `<div class="card ${due ? 'focus' : ''}"><h2 class="h">${L('Мои курсы', 'My courses')}</h2>
     <p class="muted small">${due ? L(`На повторение: ${due} ${C.plural(due, 'ход', 'хода', 'ходов')}`, `Due: ${due} move${due > 1 ? 's' : ''}`) : L('Сейчас ничего не нужно повторять.', 'Nothing due right now.')}</p>
     <div class="olist">${rows.map(r => `<button class="orow" data-ck="${esc(r.ck)}"><span class="oname"><b>${esc(courseName(r.K.c))}</b><small>${r.K.c.color === 'w' ? L('белыми', 'White') : L('чёрными', 'Black')} · ${L(`выучено ${r.learned} из ${r.n}`, `learned ${r.learned} of ${r.n}`)} · ${r.due ? `<span class="tag due">${L(`повторить ${r.due}`, `${r.due} due`)}</span>` : r.learned && isFinite(r.next) ? L(`повтор ${inWhen(r.next)}`, `review ${inWhen(r.next)}`) : L('не начат', 'not started')}</small></span></button>`).join('')}</div></div>`;
-  for (const b of el.querySelectorAll('[data-ck]')) b.onclick = () => repHome(b.dataset.ck);
+  for (const b of el.querySelectorAll('[data-ck]')) b.onclick = () => { const ck = b.dataset.ck; go(() => repHome(ck)); };
 }
 function setArrows(el, arrows, flip) {
   const b = el.querySelector('.board'); if (!b) return;
@@ -3174,7 +3212,25 @@ function setArrows(el, arrows, flip) {
 function navHTML(active) {
   return `<nav class="band topnav"><button class="tabn ${active === 'coach' ? 'on' : ''}" data-nav="coach">${L('Тренер', 'Coach')}</button><button class="tabn ${active === 'open' ? 'on' : ''}" data-nav="open">${L('Дебюты', 'Openings')}</button></nav>`;
 }
-function navWire() { for (const b of document.querySelectorAll('[data-nav]')) b.onclick = () => (b.dataset.nav === 'open' ? openings() : (app.onclick = null, home())); }
+function navWire() {
+  for (const b of document.querySelectorAll('[data-nav]')) b.onclick = () => {
+    if (b.dataset.nav === 'open') return NAV.d > 1 ? history.go(1 - NAV.d) : NAV.d === 1 ? openings() : go(openings);
+    if (NAV.d > 0) return history.go(-NAV.d);
+    app.onclick = null; home();
+  };
+}
+// v50: the phone's Back button goes one screen up inside the openings section (line -> course -> openings -> coach),
+// instead of leaving the site. Each deeper screen is one history entry; its draw function is kept by depth.
+const NAV = { d: 0, fns: [] };
+function go(fn) { NAV.d++; NAV.fns[NAV.d] = fn; NAV.fns.length = NAV.d + 1; try { history.pushState({ rh: NAV.d }, ''); } catch (e) {} fn(); }
+function navBack() { if (NAV.d > 0) history.back(); else { app.onclick = null; S ? home() : startScreen(); } }
+window.addEventListener('popstate', e => {
+  const d = (e.state && e.state.rh) || 0; const fn = NAV.fns[d];
+  NAV.d = d; app.onclick = null;
+  if (d > 0 && fn) return fn();
+  NAV.d = 0; S ? home() : startScreen();
+});
+try { history.replaceState({ rh: 0 }, ''); } catch (e) {}
 
 
 let openingsLoading = null;
@@ -3183,13 +3239,20 @@ function loadOpenings() {
   return openingsLoading || (openingsLoading = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'openings.js'; sc.onload = res; sc.onerror = () => { openingsLoading = null; rej(new Error('openings')); }; document.head.appendChild(sc); }));
 }
 async function openings() {
-  shell(`${navHTML('open')}<section class="band"><div class="card"><p id="oload">${L('Загружаю базу дебютов…', 'Loading the openings book…')}</p></div></section>`);
+  if (OT && PG) return openingsHome(); // already loaded once: open at once (also after the phone's Back)
+  shell(`${navHTML('open')}<section class="band"><div class="card"><p id="oload">${L('Загружаю базу дебютов…', 'Loading the openings book…')}</p><span class="wtrack"><span class="wfill" id="olbar" style="width:3%"></span></span></div></section>`);
   navWire();
   const my = screenTok;
+  const show = (t, f) => { if (screenTok !== my) return; const el = $('#oload'), b = $('#olbar'); if (el) el.textContent = t; if (b) b.style.width = Math.round(f * 100) + '%'; };
   try { await loadOpenings(); } catch (e) { if (screenTok === my) home(L('Не получилось загрузить базу дебютов. Проверь интернет.', 'Could not load the openings book. Check your connection.')); return; }
   if (screenTok !== my) return;
-  await buildOpeningTree(f => { const el = $('#oload'); if (el && screenTok === my) el.textContent = L(`Готовлю дебюты… ${Math.round(f * 100)}%`, `Preparing openings… ${Math.round(f * 100)}%`); });
-  try { await pgLoad(); } catch (e) {} // the deep book is a bonus: without it the named lines still work
+  await buildOpeningTree(f => show(L(`Готовлю дебюты… ${Math.round(f * 85)}%`, `Preparing openings… ${Math.round(f * 85)}%`), 0.05 + f * 0.8));
+  if (screenTok !== my) return;
+  if (!PG) {
+    show(L('Загружаю книгу ходов… 90%', 'Loading the move book… 90%'), 0.9);
+    // the deep book is a bonus: without it the named lines still work; never wait for it more than 12 s
+    try { await Promise.race([pgLoad(), sleep(12000)]); } catch (e) {}
+  }
   if (screenTok !== my) return;
   openingsHome();
 }
