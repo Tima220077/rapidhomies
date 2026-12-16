@@ -876,8 +876,9 @@ function tech(e) {
 // positions for the blunder check: your move lost material at once, and a safe move existed
 const drillable = e => tech(e) && lossyE(e) && !!(e.played && e.best && e.played !== e.best && e.playedSan && e.bestSan);
 const bcPool = () => lessonEvents(true).filter(drillable);
-// lessons are for thinking mistakes; one-move blunders go to the blunder check (if enough positions are left)
-function lessonPool() { const all = lessonEvents(true); const calc = all.filter(e => !drillable(e)); return calc.length >= 6 && bcPool().length >= 3 ? calc : all; }
+// the daily lesson is for thinking mistakes; one-move blunders go to the blunder check (if enough positions are left).
+// «Тренировать мои ошибки» keeps all of them.
+function lessonPool() { const all = lessonEvents(true); const calc = all.filter(e => !tech(e)); return calc.length >= 6 && bcPool().length >= 3 ? calc : all; }
 const calcLessons = () => lessonPool().length < lessonEvents(true).length;
 
 // today's plan: blunder check, lesson, puzzles. Each step is done once a day; the home screen shows the next one.
@@ -944,7 +945,8 @@ function bcCard() {
     b.classList.add('pick');
     // the card: a right first answer moves it up, a wrong one brings it back later (same as the lessons)
     const c = S.cards[e.id] || { box: 0, n: 0, ok: 0 };
-    if (o.ok) day.first++;
+    const once = !(day.ans && day.ans[e.id]); day.ans = day.ans || {}; day.ans[e.id] = 1;
+    if (o.ok && once) day.first++;
     if (c.last !== today()) { c.n++; if (o.ok) c.ok++; c.lastOk = o.ok; c.box = o.ok ? Math.min(4, c.box + 1) : 1; c.due = addDays(today(), BOX_DAYS[c.box]); c.last = today(); S.cards[e.id] = c; }
     markSeen(e.id); bumpStreak(); save();
     if (window.RHA) window.RHA.track({ first: o.ok });
@@ -1070,7 +1072,7 @@ function buildDay() {
 function buildExtra() {
   const exclude = new Set([...(S.day && S.day.date === today() ? S.day.ids : []), ...(S.extra ? S.extra.ids : [])]);
   syncPos();
-  const T = topThree(), all = lessonPool();
+  const T = topThree(), all = lessonEvents(true);
   let mine = T.length ? all.filter(e => T.some(x => x.pred(e))) : all;
   // no new positions left on the 3 mistakes: take new ones from any mistake before repeating
   if (!mine.some(e => !usedPos(e.id)) && all.some(e => !usedPos(e.id))) mine = all;
