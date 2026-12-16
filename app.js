@@ -375,7 +375,7 @@ function startScreen(err) {
       <button class="btn big" type="submit">${L('Разобрать мои партии →', 'Analyse my games →')}</button>
     </form>
     ${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
-    <p class="sub">${L('Или', 'Or')} <label class="link" for="pgn">${L('загрузи файл PGN', 'upload a PGN file')}</label>. <input type="file" id="pgn" accept=".pgn,text/plain" hidden></p>
+    <p class="sub">${L('Или', 'Or')} <label class="link" for="pgn" tabindex="0" role="button" id="pgnl">${L('загрузи файл PGN', 'upload a PGN file')}</label>. <input type="file" id="pgn" accept=".pgn,text/plain" hidden></p>
     <table class="vs"><thead><tr><th></th><th>Chess.com Game Review</th><th>rapidhomies</th></tr></thead><tbody>
       <tr><th>${L('Партии', 'Games')}</th><td>${L('по одной; бесплатно — 1 в день', 'one at a time; free: 1 a day')}</td><td>${L(`${WANT} сразу, бесплатно`, `${WANT} at once, free`)}</td></tr>
       <tr><th>${L('Ошибки', 'Mistakes')}</th><td>${L('этой партии', 'in that game')}</td><td>${L('которые повторяются', 'the ones you repeat')}</td></tr>
@@ -394,6 +394,7 @@ function startScreen(err) {
   </section>`, () => startScreen(err));
   $('#f').onsubmit = e => { e.preventDefault(); const u = $('#u').value.trim().replace(/^@/, ''); if (u) begin(u); };
   $('#pgn').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(beginPGN); };
+  $('#pgnl').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#pgn').click(); } }; // keyboard users can open the file picker too
 }
 
 let lastLoad = [0, null, null];
