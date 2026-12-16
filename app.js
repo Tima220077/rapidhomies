@@ -593,7 +593,7 @@ function home(note) {
   const few = dna.items.filter(i => !i.enough && i.cat !== 'time' && i.k > 0).map(i => C.CATS[i.cat].short.toLowerCase());
 
   shell(`
-  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div>
+  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div><button class="btn ghost small" id="opn2">♟ ${L('Дебюты', 'Openings')}</button>
 </header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
   ${tcLine() ? `<p class="band tcline">${esc(tcLine())}</p>` : ''}
@@ -652,6 +652,7 @@ function home(note) {
   $('#daily').onclick = () => dailyPuzzles(!!(S.daily && S.daily.date === today() && S.daily.finished));
   $('#older').onclick = () => moreGames();
   $('#opn').onclick = () => go(openings);
+  $('#opn2').onclick = () => go(openings);
   $('#pgn2').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(morePGN); };
   navWire();
   $('#upd').onclick = () => begin(S.user, { update: true });
