@@ -353,7 +353,7 @@ function shell(inner, redraw) {
   xpClose();
   screenTok++; cardToken = null; // any engine search for the old screen is now stale
   app.innerHTML = inner;
-  document.body.classList.toggle('focus', /class="band lesson"/.test(inner) && !/topnav/.test(inner)); // phone: lesson/puzzle gets the whole screen
+  document.body.classList.toggle('focus', /class="band lesson[" ]/.test(inner) && !/topnav/.test(inner)); // phone: lesson/puzzle gets the whole screen
   rerender = redraw || null;
   window.scrollTo(0, 0);
 }
@@ -929,7 +929,7 @@ function bcCard() {
     <div class="play"><div class="pcol"><div class="bwrap">${EVBAR.replace('class="evbar"', 'class="evbar" style="visibility:hidden"')}<div id="bd"></div></div></div>
       <div class="side">
         <p class="meta">${L(`Ты — <b>${flip ? 'чёрные' : 'белые'}</b> · ход ${e.moveNo}`, `You are <b>${flip ? 'Black' : 'White'}</b> · move ${e.moveNo}`)}<br><span class="muted small">vs ${esc(e.opponent || '?')}, ${esc(fmtDate(e.date))}${e.prevSan ? ' · ' + L('соперник сыграл', 'opponent played') + ' <b>' + esc(SN(e.prevSan)) + '</b>' : ''}</span></p>
-        <div class="bcopts">${opts.map((o, k) => `<button class="bco ${k ? 'b' : 'a'}" data-k="${k}"><i>${k ? 'B' : 'A'}</i><b>${esc(SN(o.san))}</b></button>`).join('')}</div>
+        <div class="bcopts">${opts.map((o, k) => `<button class="bco ${k ? 'b' : 'a'}" data-k="${k}"><i>${k ? 'B' : 'A'}</i><b>${esc(SN(o.san).replace(/[+#]+$/, ''))}</b></button>`).join('')}</div>
         <div id="bcmsg" class="msg" aria-live="polite"></div>
         <div id="after"></div></div></div>
   </section>`, null);
