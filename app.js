@@ -262,7 +262,8 @@ async function analyseList(src, onProg) {
   const touch = (navigator.maxTouchPoints || 0) > 0 && !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
   const cap = touch ? 6 : 12;
   const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || (touch ? 4 : 8);
-  const W = Math.max(1, Math.min(cap, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : cap, F.done ? parsed.length : cap));
+  let W = Math.max(1, Math.min(cap, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : cap, F.done ? parsed.length : cap));
+  const WQ = STAT && +((location.search.match(/[?&]w=(\d+)/) || [])[1] || 0); if (WQ) W = WQ;
   if (STAT) STAT.W = W, STAT.cores = cores, STAT.mem = navigator.deviceMemory || null, STAT.touch = touch;
   async function worker(id) {
     let eng = id === 0 ? getEngine() : new Engine();
