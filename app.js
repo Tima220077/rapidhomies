@@ -219,10 +219,14 @@ async function analyseList(src, onProg) {
   };
   take();
   let done = 0, next = 0, finished = 0; const t0 = performance.now();
-  // games are independent: several engines (one per CPU core, max 4) analyse different games at once.
-  // Same engine, same node budget per position, so the result is the same as one by one, only faster (up to 6 on strong computers).
-  const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4;
-  const W = Math.max(1, Math.min(6, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : 6, F.done ? parsed.length : 6));
+  // games are independent: several engines (one per CPU core but one) analyse different games at once.
+  // Same engine, same node budget per position, so the result is the same as one by one, only faster. Measured Dec 16: 1 vs 2 engines on the same 51 games gave the same mistakes.
+  // Phones/tablets stay at max 6 (heat, memory). Computers use every core but one, up to 12.
+  // Safari does not report deviceMemory: a computer then counts as 8 GB (was 4 -> only 4 engines on Macs).
+  const touch = (navigator.maxTouchPoints || 0) > 0 && !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  const cap = touch ? 6 : 12;
+  const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || (touch ? 4 : 8);
+  const W = Math.max(1, Math.min(cap, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : cap, F.done ? parsed.length : cap));
   async function worker(id) {
     let eng = id === 0 ? getEngine() : new Engine();
     try { await eng.ready; } catch (e) { if (id > 0) return; eng = getEngine(); await eng.ready; }
