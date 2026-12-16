@@ -527,7 +527,7 @@ async function runAnalysis(list, noHome) {
 // ---------------- lesson pool ----------------
 function lessonEvents(all) { return allEvents().filter(e => (all || e.cat !== 'other') && e.best); }
 function rankedCats() { return C.buildDNA(summaries()).ranked.filter(x => x.cat !== 'convert' && x.cat !== 'time').map(x => x.cat); }
-function unseenCount() { return lessonEvents(true).filter(e => !usedPos(e.id)).length; }
+function unseenCount() { return lessonEvents(true).filter(e => newPos(e.id) || duePos(e.id)).length; }
 
 // ---------------- home (Chess DNA + lesson + progress) ----------------
 function tcLine() {
@@ -561,7 +561,7 @@ function home(note) {
   const allPos = lessonEvents(true);
   const minePos = T3.length ? allPos.filter(e => T3.some(x => x.pred(e))) : allPos;
   const usePos = minePos.length >= 4 ? minePos : allPos;
-  const pool = usePos.length, unseen = usePos.filter(e => !usedPos(e.id)).length;
+  const pool = usePos.length, unseen = usePos.filter(e => newPos(e.id) || duePos(e.id)).length;
   const steps = planSteps(), next = steps.find(s => !s.done);
   const nAll = allPos.length, nTech = allPos.filter(tech).length;
   for (const t of T3) { const l = allPos.filter(t.pred); t.tech = l.filter(tech).length * 2 >= l.length; }
@@ -602,7 +602,7 @@ function home(note) {
   </div></section>` : ''}
   <section class="band"><details class="card moreall"${S.pending ? ' open' : ''}><summary>${L('Ещё', 'More')}</summary>
     <div class="row"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div>
-    ${pool ? `<div class="row"><button class="btn ghost" id="more">${unseen ? L('Тренировать мои ошибки', 'Train my mistakes') : L('Повторить трудные позиции', 'Repeat the hard positions')}</button></div>
+    ${pool && unseen ? `<div class="row"><button class="btn ghost" id="more">${L('Тренировать мои ошибки', 'Train my mistakes')}</button></div>
 ` : ''}
     <div class="daily">
       <div class="dhead"><h3 class="h">${L('Задачи из базы на твои темы', 'Puzzles from the database on your themes')}</h3>${streakNow() ? `<span class="streak">${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</span>` : ''}</div>
@@ -882,8 +882,10 @@ const calcLessons = () => lessonPool().length < lessonEvents(true).length;
 function planSteps() {
   const t = today(), done = s => !!(s && s.date === t && s.finished);
   const out = [];
-  if (bcPool().length >= 3) out.push({ k: 'bc', t: L('Проверка перед ходом', 'Blunder check'), d: L('5 позиций: заметь зевок до хода', '5 positions: spot the blunder before you move'), min: 2, done: done(S.bc), go: blunderCheck });
-  if (lessonEvents(true).length) out.push({ k: 'day', t: calcLessons() ? L('Урок: ошибки расчёта', 'Lesson: calculation mistakes') : L('Урок на твои ошибки', 'Lesson on your mistakes'), d: L('6 позиций из твоих партий', '6 positions from your games'), min: 5, done: done(S.day), go: lesson });
+  // a step with nothing new and nothing due today is skipped: it would only repeat solved positions
+  const bcp = bcPool();
+  if (bcp.length >= 3 && (availPos(bcp) || (S.bc && S.bc.date === t))) out.push({ k: 'bc', t: L('Проверка перед ходом', 'Blunder check'), d: L('5 позиций: заметь зевок до хода', '5 positions: spot the blunder before you move'), min: 2, done: done(S.bc), go: blunderCheck });
+  if (lessonEvents(true).length && (availPos(lessonPool()) || (S.day && S.day.date === t))) out.push({ k: 'day', t: calcLessons() ? L('Урок: ошибки расчёта', 'Lesson: calculation mistakes') : L('Урок на твои ошибки', 'Lesson on your mistakes'), d: L('6 позиций из твоих партий', '6 positions from your games'), min: 5, done: done(S.day), go: lesson });
   out.push({ k: 'pz', t: L('5 задач на твои темы', '5 puzzles on your themes'), d: L('новые задачи из базы lichess', 'new puzzles from the lichess database'), min: 3, done: done(S.daily), go: () => dailyPuzzles(false) });
   return out;
 }
@@ -897,13 +899,14 @@ function buildBC() {
   if (S.bc && S.bc.date === t && S.bc.ids.length && !S.bc.finished && S.bc.idx < S.bc.ids.length) return S.bc;
   syncPos();
   const pick = freshFirst(bcPool()).slice(0, 5);
+  if (!pick.length) { S.bc = null; return { ids: [] }; }
   S.bc = { date: t, ids: pick.map(e => e.id), meta: {}, order: {}, idx: 0, first: 0, finished: false, isBC: true };
   save();
   return S.bc;
 }
 function blunderCheck() {
   const b = buildBC();
-  if (!b.ids.length) return home();
+  if (!b.ids.length) return home(nothingLeft(bcPool()));
   S.mode = 'bc'; save(); bcCard();
 }
 function bcCard() {
@@ -944,7 +947,7 @@ function bcCard() {
     const c = S.cards[e.id] || { box: 0, n: 0, ok: 0 };
     const once = !(day.ans && day.ans[e.id]); day.ans = day.ans || {}; day.ans[e.id] = 1;
     if (o.ok && once) day.first++;
-    if (c.last !== today()) { c.n++; if (o.ok) c.ok++; c.lastOk = o.ok; c.box = o.ok ? Math.min(4, c.box + 1) : 1; c.due = addDays(today(), BOX_DAYS[c.box]); c.last = today(); S.cards[e.id] = c; }
+    if (c.last !== today()) { answerCard(c, o.ok && once); S.cards[e.id] = c; }
     markSeen(e.id); bumpStreak(); save();
     if (window.RHA) window.RHA.track({ first: o.ok });
     paintBoard($('#bd'), e.fen, { flip, hl: hl0 });
@@ -971,58 +974,96 @@ function bcCard() {
 }
 
 // ---------------- positions already done never come back while new ones are left ----------------
-// seen: the position was shown; a card: it was answered. A wrong answer comes back only after the new ones run out.
+// Each position has a card. Solved on the first try: retired, it does not come back.
+// Missed: spaced repetition, back after 1, 3, 7 and 21 days; a right answer moves it up a box, a miss sends it to box 1.
+// Shown but left without an answer: back the next day. Nothing else comes back, so a list runs out instead of looping.
 function usedPos(id) { return !!((S.seen && S.seen[id]) || S.cards[id]); }
-function wrongPos(id) { const c = S.cards[id]; return !!c && (c.lastOk === false || (c.lastOk === undefined && c.ok < c.n)); }
-function posState(id) { return S.cards[id] ? (wrongPos(id) ? 'w' : 'k') : 's'; }
+function retiredPos(id) { const c = S.cards[id]; return !!c && (c.done || (c.box >= 5)); }
+function wrongPos(id) { const c = S.cards[id]; return !!c && !retiredPos(id) && (c.lastOk === false || (c.lastOk === undefined && c.ok < c.n)); }
+// due for review today (never twice the same day)
+function duePos(id) {
+  const c = S.cards[id], t = today();
+  if (c) return !retiredPos(id) && (c.last || '') < t && (c.due || '') <= t;
+  const s = S.seen && S.seen[id];
+  return !!s && s < t;
+}
+const newPos = id => !usedPos(id);
+function dueDate(id) { const c = S.cards[id]; return c ? (c.due || '') : ((S.seen && S.seen[id]) ? addDays(S.seen[id], 1) : ''); }
+// the next day a position of this list comes back (none: '')
+function nextDue(list) { let d = ''; for (const e of list) { if (retiredPos(e.id) || newPos(e.id)) continue; const x = dueDate(e.id); if (x && (!d || x < d)) d = x; } return d; }
+const availPos = list => list.some(e => newPos(e.id) || duePos(e.id));
+// a card after one answer. first: right on the first try.
+function answerCard(c, first) {
+  c.n = (c.n || 0) + 1; if (first) c.ok = (c.ok || 0) + 1; c.lastOk = !!first;
+  c.box = first ? (c.box ? c.box + 1 : 5) : 1; // a new position solved at once retires straight away
+  if (c.box >= 5) { c.done = 1; c.due = ''; } else { c.done = 0; c.due = addDays(today(), BOX_DAYS[c.box]); }
+  c.last = today();
+  return c;
+}
+function posState(id) { return S.cards[id] ? (retiredPos(id) ? 'k' : 'w') : 's'; }
 function lastTouch(id) { return (S.cards[id] && S.cards[id].last) || (S.seen && S.seen[id]) || ''; }
+function posVal(id) { const c = S.cards[id] || {}; return [c.box || 0, c.due || '', c.last || '']; }
 function markSeen(id) {
   S.seen = S.seen || {};
   if (!S.seen[id]) S.seen[id] = today();
-  if (window.RHA && window.RHA.markPos) window.RHA.markPos(id, S.seen[id], posState(id));
+  if (window.RHA && window.RHA.markPos) window.RHA.markPos(id, S.seen[id], posState(id), posVal(id));
 }
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
-// what this account did on another device (signed in): merge it in
+// a remote value: seenDate|state|box|due|last|shard|lichessId (older devices wrote only the first two)
+function parsePosVal(v) { const f = String(v).split('|'); return { d: f[0], st: f[1], box: +f[2] || 0, due: f[3] || '', last: f[4] || '', sh: f[5] || '', lid: f[6] || '' }; }
+// what this account did on another device (signed in): merge it in, the newer answer wins
 function mergeRemotePos(map) {
   if (!S || !map || !window.RHA || !window.RHA.posKey) return;
   let ch = false;
   S.seen = S.seen || {};
   for (const e of allEvents()) {
     const v = map[window.RHA.posKey(e.id)]; if (!v) continue;
-    const [d, st] = String(v).split('|');
-    if (!d) continue;
-    if (!S.seen[e.id]) { S.seen[e.id] = d; ch = true; }
-    if (!S.cards[e.id] && (st === 'w' || st === 'k')) {
-      S.cards[e.id] = st === 'w' ? { box: 1, n: 1, ok: 0, due: addDays(d, 1), last: d, lastOk: false } : { box: 2, n: 1, ok: 1, due: addDays(d, 3), last: d, lastOk: true };
+    const r = parsePosVal(v);
+    if (!r.d) continue;
+    if (!S.seen[e.id] || r.d < S.seen[e.id]) { S.seen[e.id] = r.d; ch = true; }
+    if (r.st !== 'w' && r.st !== 'k') continue;
+    const c = S.cards[e.id];
+    if (r.last) {
+      if (!c || (c.last || '') < r.last) { S.cards[e.id] = { box: r.box || (r.st === 'k' ? 5 : 1), n: (c && c.n || 0) + 1, ok: (c && c.ok || 0) + (r.st === 'k' ? 1 : 0), due: r.due, last: r.last, lastOk: r.st === 'k', done: r.st === 'k' ? 1 : 0 }; ch = true; }
+    } else if (!c) { // an old device: date and state only
+      S.cards[e.id] = r.st === 'w' ? { box: 1, n: 1, ok: 0, due: addDays(r.d, 1), last: r.d, lastOk: false } : { box: 5, n: 1, ok: 1, due: '', last: r.d, lastOk: true, done: 1 };
       ch = true;
     }
   }
+  if (mergeRemotePz(map)) ch = true;
   if (ch) save();
 }
 function syncPos() { if (window.RHA && window.RHA.pos) mergeRemotePos(window.RHA.pos()); }
 function pushAllPos() {
   if (!S || !window.RHA || !window.RHA.markPos) return;
   const ids = new Set([...Object.keys(S.seen || {}), ...Object.keys(S.cards || {})]);
-  for (const id of ids) window.RHA.markPos(id, (S.seen && S.seen[id]) || lastTouch(id) || today(), posState(id));
+  for (const id of ids) window.RHA.markPos(id, (S.seen && S.seen[id]) || lastTouch(id) || today(), posState(id), posVal(id));
+  for (const id of Object.keys(S.pzh || {})) pushPz(id);
 }
 window.addEventListener('rh:pos', ev => mergeRemotePos(ev.detail));
 window.addEventListener('rh:user', () => { syncPos(); pushAllPos(); });
-// new first, then ones you got wrong (not twice the same day), then the rest, the longest ago first, in a new order
+// new first, then the ones due for review (the most overdue first). Solved ones never.
 function freshFirst(list) {
-  const t = today(), ord = (a, b) => byStrong(a, b) || info(a).score - info(b).score;
-  const fresh = list.filter(e => !usedPos(e.id)).sort(ord);
-  const wrong = list.filter(e => usedPos(e.id) && wrongPos(e.id) && lastTouch(e.id) < t).sort((a, b) => lastTouch(a.id) < lastTouch(b.id) ? -1 : 1);
-  const rest = shuffle(list.filter(e => !fresh.includes(e) && !wrong.includes(e))).sort((a, b) => lastTouch(a.id) < lastTouch(b.id) ? -1 : lastTouch(a.id) > lastTouch(b.id) ? 1 : 0);
-  return fresh.concat(wrong, rest);
+  const ord = (a, b) => byStrong(a, b) || info(a).score - info(b).score;
+  const fresh = list.filter(e => newPos(e.id)).sort(ord);
+  const due = list.filter(e => duePos(e.id)).sort((a, b) => dueDate(a.id) < dueDate(b.id) ? -1 : dueDate(a.id) > dueDate(b.id) ? 1 : 0);
+  return fresh.concat(due);
 }
+// "nothing new": when the next review comes, in words
+function nothingLeft(list) {
+  const d = nextDue(list);
+  const when = !d ? '' : d <= addDays(today(), 1) ? L(' Следующее повторение — завтра.', ' Next review: tomorrow.') : L(` Следующее повторение — ${fmtDay(d)}.`, ` Next review: ${fmtDay(d)}.`);
+  return L('Новых позиций нет: всё решено.', 'No new positions: all solved.') + when + L(' Добавь старые партии в «Ещё» или реши задачи из базы.', ' Add older games under «More», or solve puzzles from the database.');
+}
+function fmtDay(d) { const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString(LANG === 'en' ? 'en-GB' : 'ru-RU', { day: 'numeric', month: 'long' }); }
 // a lesson from a chosen list of positions (one pattern, or one position)
 function trainList(list, title) {
   syncPos();
-  const pick = freshFirst(list).slice(0, 6);
+  const pick = (list.length === 1 ? list : freshFirst(list)).slice(0, 6);
+  if (!pick.length) return home(nothingLeft(list));
   // open on a clear example, but never put an old position before a new one
   const nf = pick.filter(e => !usedPos(e.id)).length;
   const k = pick.slice(0, nf || pick.length).findIndex(strong); if (k > 0) pick.unshift(pick.splice(k, 1)[0]);
-  if (!pick.length) return;
   const ids = pick.map(e => e.id);
   const meta = Object.fromEntries(pick.map(e => [e.id, { tier: info(e).tier, w: title || '', fresh: !usedPos(e.id) }]));
   S.extra = { date: today(), ids, meta, idx: 0, first: 0, finished: false, extra: true };
@@ -1042,17 +1083,13 @@ function pickSet(evs, exclude) {
   for (let round = 0; round < 2; round++) pools.forEach(p => add(p.find(e => !ids.includes(e.id))));
   for (const e of evs.filter(fresh).sort(ord)) { if (ids.length >= 6) break; add(e); }
   const nFresh = ids.length;
-  // 2) new ones ran out: the positions you got wrong come back (never the same day)
+  // 2) new ones ran out: the positions due for review come back (spaced repetition: 1, 3, 7, 21 days)
   if (ids.length < 6) {
-    const back = evs.filter(e => !ids.includes(e.id) && !exclude.has(e.id) && wrongPos(e.id) && lastTouch(e.id) < t)
-      .sort((a, b) => (S.cards[a.id].due || '') < (S.cards[b.id].due || '') ? -1 : 1);
+    const back = evs.filter(e => !ids.includes(e.id) && !exclude.has(e.id) && duePos(e.id))
+      .sort((a, b) => dueDate(a.id) < dueDate(b.id) ? -1 : dueDate(a.id) > dueDate(b.id) ? 1 : 0);
     for (const e of back) { if (ids.length >= 6) break; add(e); }
   }
-  // 3) everything is done: old ones, the longest ago first, in a new order each time
-  if (ids.length < 4) {
-    const old = shuffle(evs.filter(e => !ids.includes(e.id) && !exclude.has(e.id))).sort((a, b) => lastTouch(a.id) < lastTouch(b.id) ? -1 : lastTouch(a.id) > lastTouch(b.id) ? 1 : 0);
-    for (const e of old) { if (ids.length >= 4) break; add(e); }
-  }
+  // nothing new and nothing due: the set stays short or empty. A solved position never comes back by itself.
   // the lesson opens on a clear example, but an old position never goes before a new one
   const k = ids.slice(0, nFresh || ids.length).findIndex(id => byId[id] && strong(byId[id])); if (k > 0) ids.unshift(ids.splice(k, 1)[0]);
   return { ids, meta };
@@ -1073,9 +1110,9 @@ function buildExtra() {
   let mine = T.length ? all.filter(e => T.some(x => x.pred(e))) : all;
   // no new positions left on the 3 mistakes: take new ones from any mistake before repeating
   if (!mine.some(e => !usedPos(e.id)) && all.some(e => !usedPos(e.id))) mine = all;
+  if (!availPos(mine) && availPos(all)) mine = all;
   let { ids, meta } = pickSet(mine, exclude);
-  if (ids.length < 4) ({ ids, meta } = pickSet(mine, new Set()));
-  if (ids.length < 4) ({ ids, meta } = pickSet(all, new Set()));
+  if (!ids.length) ({ ids, meta } = pickSet(all, exclude));
   S.extra = { date: today(), ids, meta, idx: 0, first: 0, finished: false, extra: true };
   S.mode = 'extra';
   save();
@@ -1089,7 +1126,7 @@ function lesson() {
 }
 function extraLesson() {
   buildExtra();
-  if (!S.extra.ids.length) return home(L('Позиций для задач пока нет: разбери ещё партии.', 'No positions for puzzles yet: analyse more games.'));
+  if (!S.extra.ids.length) return home(lessonEvents(true).length ? nothingLeft(lessonEvents(true)) : L('Позиций для задач пока нет: разбери ещё партии.', 'No positions for puzzles yet: analyse more games.'));
   card();
 }
 
@@ -1131,12 +1168,11 @@ function card() {
       if (first) day.first++;
       // a second try on the same day is practice: it must not move the review schedule
       if (c.last === today()) { save(); return L('Повтор для практики.', 'Practice run.'); }
-      c.n++; if (ok) c.ok++; c.lastOk = !!first;
-      c.box = first ? Math.min(4, c.box + 1) : ok ? Math.max(1, c.box) : 1;
-      c.due = addDays(today(), BOX_DAYS[c.box]); c.last = today(); S.cards[e.id] = c;
+      answerCard(c, first); S.cards[e.id] = c;
       markSeen(e.id); save();
-      return first ? L('Решено ✓ Эта позиция больше не попадётся.', 'Solved ✓ You will not get this one again.')
-        : L('Вернётся позже, когда новые закончатся.', 'Comes back later, after the new ones.');
+      if (first) return retiredPos(e.id) ? L('Решено ✓ Эта позиция больше не попадётся.', 'Solved ✓ You will not get this one again.')
+        : L(`Решено ✓ Ещё одно повторение — ${fmtDay(c.due)}.`, `Solved ✓ One more review on ${fmtDay(c.due)}.`);
+      return L(`Вернётся ${c.due <= addDays(today(), 1) ? 'завтра' : fmtDay(c.due)}, чтобы закрепить.`, `Comes back ${c.due <= addDays(today(), 1) ? 'tomorrow' : 'on ' + fmtDay(c.due)} to make it stick.`);
     },
     nextLabel: day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить урок', 'Finish the lesson'),
     onNext: () => { day.idx++; save(); day.idx < day.ids.length ? card() : finish(); },
@@ -1753,6 +1789,86 @@ function pzFrom(id, pgn, solution, rating, themes, theme) {
   try { for (const san of pgn.split(/\s+/).filter(Boolean)) { const mv = ch.move(san); last = mv.from + mv.to + (mv.promotion || ''); } } catch (e) { return null; }
   return { id, fen: ch.fen(), prev: last, prevSan: pgn.split(/\s+/).pop(), solution, rating: +rating || null, themes, theme };
 }
+// ---- database puzzles: history per account, never the same puzzle twice while new ones are left ----
+// S.pzh[id] = { d: first shown, st: 's' shown | 'w' missed, to review | 'k' solved, box, due, last, sh: shard }.
+// Signed in, every entry also goes to Firestore (users/{uid}.pos, key = hash of 'L:'+id), so another device knows it.
+// Missed puzzles come back after 1, 3, 7, 21 days (same boxes as your own positions); solved ones never.
+function pzRec(id) { return (S.pzh || {})[id]; }
+function pzUsed(id) { return !!pzRec(id) || (S.seenPz || []).includes(id); }
+function pushPz(id) {
+  const r = pzRec(id); if (!r || !window.RHA || !window.RHA.markPos) return;
+  window.RHA.markPos('L:' + id, r.d, r.st, [r.box || 0, r.due || '', r.last || '', r.sh || '', id]);
+}
+function markPzShown(pz) {
+  S.pzh = S.pzh || {};
+  if (S.pzh[pz.id]) return;
+  S.pzh[pz.id] = { d: today(), st: 's', box: 0, due: '', last: '', sh: pz.sh || '' };
+  pushPz(pz.id); save();
+}
+function answerPz(pz, first) {
+  S.pzh = S.pzh || {}; S.pzData = S.pzData || {};
+  const r = S.pzh[pz.id] || (S.pzh[pz.id] = { d: today(), st: 's', box: 0, sh: pz.sh || '' });
+  if (r.last === today()) return; // a second try the same day is practice
+  answerCard(r, first);
+  r.st = r.done ? 'k' : 'w';
+  if (r.done) delete S.pzData[pz.id];
+  else S.pzData[pz.id] = { id: pz.id, fen: pz.fen, prev: pz.prev, prevSan: pz.prevSan, solution: pz.solution, rating: pz.rating, themes: pz.themes, theme: pz.theme, sh: pz.sh || '' };
+  pushPz(pz.id); save();
+}
+// the history this account wrote on another device
+function mergeRemotePz(map) {
+  let ch = false; S.pzh = S.pzh || {};
+  for (const v of Object.values(map || {})) {
+    const r = parsePosVal(v); if (!r.lid) continue;
+    const l = S.pzh[r.lid];
+    if (!l || (r.last && (l.last || '') < r.last)) { S.pzh[r.lid] = { d: (l && l.d && l.d < r.d) ? l.d : r.d, st: r.st, box: r.box, due: r.due, last: r.last, sh: r.sh }; ch = true; }
+  }
+  return ch;
+}
+// puzzle shards: a sample of the lichess puzzle database (CC0) in /pz/<theme>/<band>.json, built by tools/pzdb.py.
+// About 150 puzzles per theme for every 100 rating points, so there are thousands of new puzzles near any rating.
+const PZSH = {};
+function pzShard(theme, band) {
+  const k = theme + '/' + band;
+  if (!PZSH[k]) PZSH[k] = fetch('/pz/' + k + '.json').then(r => r.ok ? r.json() : []).catch(() => { delete PZSH[k]; return []; });
+  return PZSH[k];
+}
+function pzFromRow(row, theme, sh) {
+  const [id, fen, moves, rating, themes] = row;
+  const mv = String(moves).split(' ');
+  let m = null; const ch = new Chess();
+  try { ch.load(fen); m = ch.move({ from: mv[0].slice(0, 2), to: mv[0].slice(2, 4), promotion: mv[0][4] || undefined }); } catch (e) { return null; }
+  if (!m || mv.length < 2) return null;
+  return { id, fen: ch.fen(), prev: mv[0], prevSan: m.san, solution: mv.slice(1), rating: +rating || null, themes: String(themes || '').split(' ').filter(Boolean), theme, sh };
+}
+// n new puzzles of a theme near the target rating: the closest band first, then the bands around it
+async function pickDb(theme, target, n, exclude, ok) {
+  const out = [], base = Math.floor(target / 100) * 100;
+  for (const off of [0, 100, -100, 200, -200, 300, -300, 400, -400]) {
+    const b = base + off; if (b < 600 || b > 2800) continue;
+    const rows = await pzShard(theme, b);
+    const cand = shuffle(rows.filter(r => !pzUsed(r[0]) && !exclude.has(r[0])));
+    for (const r of cand) {
+      const pz = pzFromRow(r, theme, theme + '/' + b);
+      if (!pz || (ok && !ok(pz))) continue;
+      out.push(pz); exclude.add(pz.id);
+      if (out.length >= n) return out;
+    }
+  }
+  return out;
+}
+// missed puzzles due for review today (from this device, or from the shard another device named)
+async function duePz(n) {
+  const t = today(), out = [];
+  const due = Object.entries(S.pzh || {}).filter(([, r]) => r.st === 'w' && (r.due || '') <= t && (r.last || '') < t).sort((a, b) => (a[1].due || '') < (b[1].due || '') ? -1 : 1);
+  for (const [id, r] of due) {
+    if (out.length >= n) break;
+    let pz = (S.pzData || {})[id];
+    if (!pz && r.sh) { const [th, b] = r.sh.split('/'); const row = (await pzShard(th, +b)).find(x => x[0] === id); if (row) pz = pzFromRow(row, th, r.sh); }
+    if (pz) out.push(Object.assign({}, pz, { review: true }));
+  }
+  return out;
+}
 async function fetchPuzzle(theme, target, skip, tries) {
   // pick the closest level, then keep puzzles near the target rating
   const lv = pzLevel(target);
@@ -1767,7 +1883,7 @@ async function fetchPuzzle(theme, target, skip, tries) {
       if (!r.ok) throw new Error('puzzles' + r.status);
       j = await r.json();
     } catch (err) { if (k >= Math.min(2, n - 1) && !best) throw err; continue; } finally { clearTimeout(tm); }
-    if ((S.seenPz || []).includes(j.puzzle.id) || (skip || []).includes(j.puzzle.id)) continue;
+    if (pzUsed(j.puzzle.id) || (skip || []).includes(j.puzzle.id)) continue;
     const pz = pzFrom(j.puzzle.id, j.game.pgn, j.puzzle.solution, j.puzzle.rating, j.puzzle.themes, theme);
     if (!pz) continue;
     const d = Math.abs((pz.rating || 1500) - target);
@@ -1781,11 +1897,21 @@ async function dailyPuzzles(more) {
   if (!more && S.daily && S.daily.date === t && S.daily.items.length && !S.daily.finished) { S.mode = 'daily'; return dailyCard(); }
   loadingScreen(); setLoad(0.3, L('Подбираю задачи…', 'Picking puzzles…'), L(`Рейтинг ~${pzTarget()}, темы твоих ошибок.`, `Rating ~${pzTarget()}, your mistake themes.`));
   try {
+    syncPos();
     const plan = dailyThemes(), target = pzTarget();
-    const want = [0, 1, 0, 2, 1].map(k => plan[k % plan.length] || plan[0]);
-    const items = []; let done = 0;
-    const got = await Promise.all(want.map(async (p, k) => { await sleep(k * 250); const pz = await fetchPuzzle(p.theme, target + (k === 4 ? 100 : 0), []).catch(() => null); setLoad(0.3 + 0.13 * (++done)); return pz ? Object.assign(pz, { cat: p.theme, n: p.n }) : null; }));
-    for (const pz of got) if (pz && !items.some(x => x.id === pz.id)) items.push(pz);
+    // 1) up to 2 puzzles you missed earlier, due today; 2) new ones on your themes, never one you have seen
+    const items = await duePz(2).catch(() => []);
+    const ex = new Set(items.map(x => x.id));
+    const want = [0, 1, 0, 2, 1].map(k => plan[k % plan.length] || plan[0]).slice(0, 5 - items.length);
+    await Promise.all([...new Set(want.map(p => p.theme))].map(th => pzShard(th, Math.floor(target / 100) * 100)));
+    let done = 0;
+    for (let k = 0; k < want.length; k++) {
+      const p = want[k];
+      let pz = (await pickDb(p.theme, target + (k === 4 ? 100 : 0), 1, ex))[0];
+      if (!pz) pz = await fetchPuzzle(p.theme, target, [...ex]).catch(() => null); // the shards are missing: lichess directly
+      setLoad(0.3 + 0.13 * (++done));
+      if (pz && !items.some(x => x.id === pz.id)) { ex.add(pz.id); items.push(Object.assign(pz, { cat: p.theme, n: p.n })); }
+    }
     if (!items.length) throw new Error('nopuzzles');
     S.daily = { date: t, items, ids: items.map(x => x.id), idx: 0, first: 0, finished: false, isDaily: true };
     S.mode = 'daily'; save();
@@ -1795,14 +1921,15 @@ async function dailyPuzzles(more) {
 function dailyCard() {
   const D = S.daily; const pz = D.items[D.idx];
   if (!pz) return finish();
+  markPzShown(pz); // shown once = never new again, solved or not
   const flip = new Chess(pz.fen).turn() === 'b';
   const steps = Math.ceil(pz.solution.length / 2);
   runPuzzle({
     key: pz.id, fen: pz.fen, flip, prev: pz.prev, solution: pz.solution, steps, total: D.items.length, idx: D.idx,
-    pills: `<span class="pill">${esc((THEME_NAME()[pz.theme] || pz.theme))}${pz.n ? L(` · ты упустил ${pz.n} раз`, ` · you missed it ${pz.n}×`) : ''}</span><span class="pill soft">${pz.rating || ''}</span>`,
+    pills: `<span class="pill">${esc((THEME_NAME()[pz.theme] || pz.theme))}${pz.n ? L(` · ты упустил ${pz.n} раз`, ` · you missed it ${pz.n}×`) : ''}</span><span class="pill soft">${pz.rating || ''}</span>${pz.review ? `<span class="pill soft">${L('Повторение', 'Review')}</span>` : ''}`,
     sub: L(`Соперник сыграл <b>${esc(SN(pz.prevSan))}</b>.`, `Opponent played <b>${esc(pz.prevSan)}</b>.`),
     extraHtml: () => `<p class="muted small">${L('Задача из открытой базы lichess.org (CC0).', 'Puzzle from the open lichess.org database (CC0).')} <a href="https://lichess.org/training/${encodeURIComponent(pz.id)}" target="_blank" rel="noopener">lichess.org/training/${esc(pz.id)}</a></p>`,
-    onDone: (ok, first) => { if (first) D.first++; S.seenPz = (S.seenPz || []).concat(pz.id).slice(-400); save(); return ''; },
+    onDone: (ok, first) => { if (first) D.first++; answerPz(pz, first); return first ? '' : L('Эта задача вернётся завтра.', 'This puzzle comes back tomorrow.'); },
     nextLabel: D.idx + 1 < D.items.length ? L('Дальше', 'Next') : L('Готово', 'Done'),
     onNext: () => { D.idx++; save(); D.idx < D.items.length ? dailyCard() : finish(); },
   });
@@ -1847,7 +1974,11 @@ function pzPool(lv) {
   return PZ_POOL[lv];
 }
 async function poolPuzzle(W) {
-  const seen = new Set([...(S.seenPz || []), ...W.seen]);
+  // the database shards first: new short puzzles near the rating, never one this account has seen
+  const th = WAIT_THEMES[W.ti % WAIT_THEMES.length];
+  const db = (await pickDb(th, W.target, 1, new Set(W.seen), p => p.solution.length <= 5).catch(() => []))[0];
+  if (db) return db;
+  const seen = new Set([...(S.seenPz || []), ...Object.keys(S.pzh || {}), ...W.seen]);
   const all = (await pzPool(pzLevel(W.target))).filter(p => !seen.has(p.id) && Math.ceil(p.solution.length / 2) <= 3);
   if (!all.length) return null;
   // closest to the player's rating, with a little variety among the closest few
@@ -1904,6 +2035,7 @@ function waitCard() {
   const pz = W.q.shift();
   if (!pz) { loadingScreen(); setLoad(...lastLoad); waitFill(); return; }
   waitFill();
+  markPzShown(pz);
   const flip = new Chess(pz.fen).turn() === 'b';
   const mt = (pz.themes || []).map(t => /^mateIn(\d)$/.exec(t)).find(Boolean);
   runPuzzle({
@@ -1913,7 +2045,7 @@ function waitCard() {
     pills: `<span class="pill">${esc((THEME_NAME()[pz.theme] || pz.theme))}</span>${pz.rating ? `<span class="pill soft">${pz.rating}</span>` : ''}`,
     sub: L(`Соперник сыграл <b>${esc(SN(pz.prevSan))}</b>.`, `Opponent played <b>${esc(pz.prevSan)}</b>.`),
     extraHtml: () => `<p class="muted small">${L('Задача из открытой базы lichess.org (CC0).', 'Puzzle from the open lichess.org database (CC0).')} <a href="https://lichess.org/training/${encodeURIComponent(pz.id)}" target="_blank" rel="noopener">lichess.org/training/${esc(pz.id)}</a></p>`,
-    onDone: () => { if (WAIT === W) { W.solved++; waitPaint(true); } S.seenPz = (S.seenPz || []).concat(pz.id).slice(-400); save(); return ''; },
+    onDone: (ok, first) => { if (WAIT === W) { W.solved++; waitPaint(true); } answerPz(pz, first); return ''; },
     get nextLabel() { return !WAIT || WAIT.done ? L('Смотреть мои ошибки →', 'See my mistakes →') : L('Следующая задача', 'Next puzzle'); },
     onNext: () => (!WAIT || WAIT.done ? waitEnd(true) : waitCard()),
     onBack: () => { if (!WAIT || WAIT.done) return waitEnd(true); loadingScreen(); setLoad(...lastLoad); waitPaint(true); },
@@ -1953,11 +2085,11 @@ function finishView() {
     <p class="rule">${esc(rule)}</p>
     ${next ? `<button class="btn big" id="nxs">${L(`Дальше: шаг ${steps.indexOf(next) + 1} — ${esc(next.t.toLowerCase())}`, `Next: step ${steps.indexOf(next) + 1}, ${esc(next.t.toLowerCase())}`)}</button>`
       : `<p>${L('План выполнен ✓ Новый — завтра.', "Plan done ✓ A new one tomorrow.")}</p>
-    <button class="btn big ghost" id="more">${day.isDaily ? L('Ещё 5 задач', '5 more puzzles') : unseen ? L('Ещё из моих партий', 'More from my games') : L('Повторить трудные', 'Repeat the hard ones')}</button>`}
+    <button class="btn big ghost" id="more">${day.isDaily || !unseen ? L('Ещё 5 задач из базы', '5 more puzzles from the database') : L('Ещё из моих партий', 'More from my games')}</button>`}
     <button class="btn big ghost" id="h">${L('На главную', 'Home')}</button></div></section>`, () => finishView());
   $('#h').onclick = () => home();
   if ($('#nxs')) $('#nxs').onclick = () => next.go();
-  if ($('#more')) $('#more').onclick = () => (day.isDaily ? dailyPuzzles(true) : extraLesson());
+  if ($('#more')) $('#more').onclick = () => (day.isDaily || !unseen ? dailyPuzzles(true) : extraLesson());
   if (window.RHA) window.RHA.nudge($('.done .card'));
 }
 
