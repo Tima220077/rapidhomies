@@ -1155,7 +1155,7 @@ async function runPuzzle(P) {
     <div class="lesson-head">${P.pills}</div>
     <h2>${P.title || `${P.flip ? L('Чёрные', 'Black') : L('Белые', 'White')}: ${P.steps > 1 ? L(`${P.steps} лучших хода подряд`, `best ${P.steps} moves in a row`) : L('найди лучший ход', 'find the best move')}`}</h2>
     ${P.sub ? `<p class="muted">${P.sub}</p>` : ''}
-    <div class="play"><div class="pcol"><div class="bwrap">${EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
+    <div class="play"><div class="pcol"><div class="bwrap">${P.noEngine ? EVBAR.replace('class="evbar"', 'class="evbar" style="visibility:hidden"') : EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
       <div class="side"><div id="msg" class="msg" role="status" aria-live="polite">${L('Проверяю позицию…', 'Checking the position…')}</div>
         ${P.steps > 1 ? `<div class="stepbar" id="stepbar">${Array.from({ length: P.steps }, (_, i) => `<span class="${i === 0 ? 'cur' : ''}"></span>`).join('')}</div>` : ''}
         <div class="row"><button class="btn ghost" id="hint" disabled>${L('Подсказка', 'Hint')}</button><button class="btn ghost" id="show" disabled>${L('Показать ответ', 'Show answer')}</button></div>
@@ -1635,7 +1635,7 @@ function dailyCard() {
 const WAIT_THEMES = ['fork', 'hangingPiece', 'pin', 'mateIn2', 'discoveredAttack', 'skewer', 'mateIn1', 'capturingDefender'];
 const PZ_SECONDS = 40; // about how long one puzzle takes
 function waitStart(user) {
-  const W = WAIT = { q: [], seen: [], solved: 0, ti: 0, fails: 0, done: false, tok: null, auto: false, t0: Date.now(), target: 1500, left: null, gi: 0, gn: 0, p: 0, busy: false, painted: 0 };
+  const W = WAIT = { q: [], seen: [], solved: 0, ti: 0, fails: 0, long: 0, done: false, tok: null, auto: false, t0: Date.now(), target: 1500, left: null, gi: 0, gn: 0, p: 0, busy: false, painted: 0 };
   (async () => {
     if (user) {
       const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 2500);
@@ -1659,7 +1659,11 @@ async function waitFill() {
       const th = WAIT_THEMES[W.ti++ % WAIT_THEMES.length];
       let pz = null; try { pz = await fetchPuzzle(th, W.target, W.seen, 3); } catch (e) {}
       if (WAIT !== W) return;
-      if (pz && !W.seen.includes(pz.id)) { W.seen.push(pz.id); W.q.push(pz); waitArrived(); } else W.fails++;
+      if (pz && !W.seen.includes(pz.id)) {
+        W.seen.push(pz.id);
+        if (Math.ceil(pz.solution.length / 2) > 3 && W.long++ < 6) continue; // short puzzles fit a short wait
+        W.q.push(pz); waitArrived();
+      } else W.fails++;
     }
   } finally { W.busy = false; }
 }
