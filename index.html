@@ -3,17 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f6f4ee" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#121a16" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0b0b0c" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Rapidhomies"><meta name="apple-mobile-web-app-status-bar-style" content="default"><meta name="format-detection" content="telephone=no">
 <title>Шахматный тренер</title>
 <meta name="claude:search" content="A personal chess coach page: enter a Chess.com username, it analyses recent games with Stockfish in the browser, names the most repeated mistake with examples, gives a short daily lesson from the player's own positions and tracks whether the mistake gets rarer. Soft, rounded, friendly design with a green chessboard.">
 <meta name="description" content="Личный шахматный тренер: разбирает твои партии на Chess.com, находит повторяющуюся ошибку и даёт короткий урок каждый день.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;800;900&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2218%22 fill=%22%232f8f6b%22/%3E%3Cpath d=%22M22 50h22l-3-8c5-3 7-8 5-14-2-7-9-11-16-10l-2-4-3 6c-4 3-6 8-5 12l8-2-6 10z%22 fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=39"><link rel="stylesheet" href="account.css?v=39">
+<link rel="stylesheet" href="explore.css?v=40"><link rel="stylesheet" href="account.css?v=40">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -418,16 +418,89 @@ details.moreall h3.h{margin:18px 0 8px;font-size:1.05rem}
  body.focus .wbar .wdone{min-height:38px;padding:6px 12px;font-size:14px}
  body.focus #app>header.top:has(.wbar)~.lesson .bwrap{max-width:max(240px,calc(100vh - 400px));max-width:max(240px,calc(100dvh - 400px))}
 }
+
+/* v40: minimal look. Neutral white/black, one accent, hairlines instead of shadows, Inter */
+:root{--bg:light-dark(#ffffff,#0b0b0c);--card:light-dark(#ffffff,#141416);--ink:light-dark(#0f0f10,#f4f4f5);--muted:light-dark(#6e6e73,#a1a1aa);
+ --line:light-dark(#e7e7ea,#2a2a2e);--g:light-dark(#0f0f10,#f4f4f5);--on-g:light-dark(#ffffff,#0b0b0c);--g2:light-dark(#f4f4f5,#1e1e22);
+ --y2:light-dark(#fff6dc,#2e2715);--r:light-dark(#d93a32,#ff6b63);--r2:light-dark(#fdecea,#3a1d1b);--ok:light-dark(#15803d,#4ade80);
+ --sh:0 0 0 1px var(--line)}
+body{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px;letter-spacing:-.005em}
+h1,h2{font-weight:800;letter-spacing:-.025em}h3{font-weight:700}
+.btn{color:var(--on-g);border-radius:14px;font-weight:700}.btn.ghost{background:var(--g2);color:var(--ink)}
+.btn.big{border-radius:16px}
+input{border-radius:14px;border-width:1.5px}input:focus{border-color:var(--ink)}
+.card{border-radius:20px}
+.board{box-shadow:none}
+a,.link,.rh-link{color:var(--ink)}
+.langbar button[aria-pressed=true],.tabn.on,.tab.on,.rh-in,.rh-pill img,.rh-av{color:var(--on-g)}
+.daily{background:none}
+.kicker{color:var(--muted);font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.rulehero{background:var(--y2);color:var(--ink);border-left:6px solid var(--ink)}.rulehero .rl{background:var(--ink);color:var(--bg)}
+.pill{background:var(--g2);color:var(--ink);font-weight:700}
+.pill.pat{color:var(--r);background:var(--r2)}
+.weak,.fact,.prog,.why,.steps>div,.orow,.vrow,.tabs,.topnav,.explain,.msg{box-shadow:var(--sh)}
+/* the quote: Tima's line, the idea of the whole site */
+.quote{margin:0;padding:0}
+.quote p{margin:0;font-weight:800;letter-spacing:-.035em;line-height:1.04;font-size:clamp(36px,10vw,64px)}
+.quote .q1{display:block;color:var(--muted);font-weight:600;font-size:.62em;letter-spacing:-.02em;line-height:1.2;margin-bottom:.25em}
+.quote .q1 s{text-decoration-thickness:2px}
+.quote .q2{display:block}
+.quote cite{display:block;font-style:normal;color:var(--muted);font-weight:600;font-size:15px;margin-top:14px}
+.hero2{max-width:600px;margin:0 auto;padding-top:clamp(28px,8vh,90px)}
+.brand{font-weight:800;letter-spacing:-.02em;font-size:15px;margin:0 0 clamp(28px,6vh,56px);display:flex;align-items:center;gap:8px}
+.brand i{display:inline-block;width:10px;height:10px;border-radius:3px;background:var(--ink)}
+.hero2 .lead{font-size:17px;color:var(--muted);margin:22px 0 0;max-width:460px}
+.hero2 .start{margin-top:26px}
+.hero2 .sub{font-size:14px}
+.how3{list-style:none;padding:0;margin:34px 0 0;display:grid;gap:0;border-top:1px solid var(--line)}
+.how3 li{display:grid;grid-template-columns:28px 1fr;gap:10px;padding:14px 0;border-bottom:1px solid var(--line);font-size:15px}
+.how3 b{font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.how3 span small{display:block;color:var(--muted);font-size:14px}
+.hero2 details.why{box-shadow:none;padding:0;margin-top:18px;background:none}
+.loadq{text-align:left;margin:0 auto 30px;max-width:560px}
+.loadq .quote p{font-size:clamp(30px,7vw,44px)}
+@media (max-width:640px){.hero2{padding-top:18px}.brand{margin-bottom:34px}}
+/* v40: today's plan, diagnosis, blunder check */
+.center{text-align:center}
+.plan h2{margin:4px 0 12px}
+.plansteps{list-style:none;padding:0;margin:0 0 16px;display:grid;gap:8px}
+.pst{all:unset;box-sizing:border-box;cursor:pointer;width:100%;display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:14px;box-shadow:0 0 0 1px var(--line)}
+.pst:hover{background:var(--g2)}.pst:focus-visible{outline:3px solid var(--ink)}
+.pst .pn{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:.9rem;box-shadow:0 0 0 1.5px var(--line);color:var(--muted)}
+.pst .pt{flex:1;min-width:0}.pst .pt b{display:block;font-weight:700}.pst .pt small{display:block;color:var(--muted);font-size:.85rem;margin-top:2px}
+.pst .chev{flex:none;font-size:1.4rem;opacity:.4}
+.pst.cur{box-shadow:0 0 0 2px var(--ink)}.pst.cur .pn{background:var(--ink);color:var(--on-g);box-shadow:none}
+.pst.done{opacity:.55}.pst.done .pn{background:#1a7f50;color:#fff;box-shadow:none}.pst.done .pt b{text-decoration:line-through}
+.dbar{display:grid;gap:12px;margin:12px 0 14px}
+.drow{display:grid;grid-template-columns:1fr auto;gap:6px 12px;align-items:end}
+.drow span{font-weight:700}.drow small{display:block;font-weight:400;color:var(--muted);font-size:.82rem}
+.drow b{font-size:1.5rem;font-weight:800;font-variant-numeric:tabular-nums}
+.drow i{grid-column:1/-1;height:8px;border-radius:99px;background:var(--g2);position:relative;overflow:hidden}
+.drow i::after{content:"";position:absolute;inset:0 auto 0 0;width:var(--w);background:#e5484d;border-radius:99px}
+.drow.calc i::after{background:#2f6fde}
+.tk{display:inline-block;margin-left:8px;font-style:normal;font-size:.72rem;font-weight:700;padding:2px 7px;border-radius:99px;vertical-align:2px}
+.tk.tb{background:var(--r2);color:#c62a2f}.tk.tc{background:color-mix(in srgb,#2f6fde 14%,transparent);color:#2f6fde}
+.bc h2{margin:2px 0 10px}
+.bcopts{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}
+.bco{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;padding:16px 10px;border-radius:16px;font-size:1.25rem;box-shadow:0 0 0 2px var(--line);background:var(--card)}
+.bco i{font-style:normal;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;color:#fff;font-size:.9rem;font-weight:800}
+.bco.a i{background:#2f6fde}.bco.b i{background:#8b5cf6}
+.bco:hover{box-shadow:0 0 0 2px var(--ink)}.bco:focus-visible{outline:3px solid var(--ink)}
+.bco:disabled{cursor:default}.bco.good{box-shadow:0 0 0 2px #1a7f50}.bco.bad{box-shadow:0 0 0 2px #e5484d;opacity:.75}.bco.pick{transform:scale(1.02)}
+.bc .msg{font-weight:500}.bc .msg:empty{display:none}.bc .msg p{margin:0}
+.bc .msg.ok{border-left-color:#1a7f50}
+.bcq{margin:12px 0}.bcq p{margin:0 0 6px}.bcq ol{margin:0;padding-left:22px;display:grid;gap:4px}.bcq li{color:var(--muted)}.bcq li.hit{color:var(--ink);font-weight:700}
+@media (max-width:700px){.bco{padding:12px 8px;font-size:1.15rem}body.focus .bc .kicker{display:none}body.focus .bcopts{margin:6px 0}body.focus .bc #nx{position:sticky;bottom:calc(10px + env(safe-area-inset-bottom));z-index:40}body.focus .bcq{margin:8px 0;font-size:14px}}
 </style>
 </head>
 <body>
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=39"></script>
-<script src="explore.js?v=39"></script>
-<script src="firebase-config.js?v=39"></script>
-<script src="account.js?v=39"></script>
-<script src="app.js?v=39"></script>
+<script src="core.js?v=40"></script>
+<script src="explore.js?v=40"></script>
+<script src="firebase-config.js?v=40"></script>
+<script src="account.js?v=40"></script>
+<script src="app.js?v=40"></script>
 </body>
 </html>

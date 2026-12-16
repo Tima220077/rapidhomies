@@ -151,26 +151,30 @@ async function getJSON(url, tries) {
 }
 // Chess.com has no time-control filter: games come only as whole monthly archives. So: newest months first,
 // 3 months at a time, keep only rapid, stop as soon as there are enough (or after a year with almost no rapid).
+const RAPID_MIN = 30; // fewer rapid games than this is too little for conclusions: blitz games are added
 async function fetchRecent(user, want, onStep) {
   const archives = (await getJSON('https://api.chess.com/pub/player/' + encodeURIComponent(user.toLowerCase()) + '/games/archives')).archives || [];
-  const rapid = [], other = [];
+  const rapid = [], blitz = [], other = [];
   const months = archives.slice(-36).reverse();
   for (let k = 0; k < months.length; k += 3) {
     const batch = await Promise.all(months.slice(k, k + 3).map(u => getJSON(u).catch(() => ({ games: [] }))));
     for (const { games } of batch) for (const g of (games || []).slice().reverse()) {
       if (g.rules !== 'chess' || !g.pgn) continue;
-      (g.time_class === 'rapid' ? rapid : other).push(g);
+      (g.time_class === 'rapid' ? rapid : g.time_class === 'blitz' ? blitz : other).push(g);
     }
     onStep && onStep(rapid.length, rapid);
     if (rapid.length >= want) break;
-    if (k + 3 >= 12 && rapid.length < 5 && other.length >= want) break; // a year with almost no rapid: this player does not play it
+    // a year with little rapid: this player plays blitz; stop once there is enough rapid + blitz
+    if (k + 3 >= 12 && rapid.length < RAPID_MIN && rapid.length + blitz.length >= want) break;
+    if (k + 3 >= 12 && rapid.length + blitz.length < 5 && other.length >= want) break;
   }
-  // fewer than 100 rapid games: take all of them. Almost no rapid: take all the games there are
-  // (slower time controls first, bullet last), so nobody is turned away.
-  if (rapid.length >= 5) return { list: rapid.slice(0, want), all: false };
+  if (rapid.length >= RAPID_MIN) return { list: rapid.slice(0, want), mode: 'rapid' };
+  // little rapid: all rapid games first (they may already be in analysis), then the newest blitz games
+  if (rapid.length + blitz.length >= 5) return { list: rapid.concat(blitz).slice(0, want), mode: 'blitz' };
+  // almost no rapid or blitz: take all the games there are (bullet last), so nobody is turned away
   const rank = g => (g.time_class === 'bullet' ? 1 : 0);
   const rest = other.map((g, i) => [g, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
-  return { list: rapid.concat(rest).slice(0, want), all: true };
+  return { list: rapid.concat(blitz, rest).slice(0, want), mode: 'all' };
 }
 
 // Older games that are not analysed yet (for "analyse more games").
@@ -181,7 +185,7 @@ async function fetchOlder(user, want, have, onStep) {
     const { games } = await getJSON(archives[k]);
     for (const g of (games || []).slice().reverse()) {
       if (g.rules !== 'chess' || !g.pgn || have.has(g.url)) continue;
-      if (g.time_class !== 'rapid' && !(S && S.allTc)) continue;
+      if (!isSlow(g.time_class)) continue;
       out.push(g);
     }
     onStep && onStep(out.length);
@@ -262,7 +266,7 @@ async function analyseList(src, onProg) {
 // ---------------- derived views ----------------
 // Rapid only: the app is for players who think over their moves (product decision, 2026-12-11).
 // PGN imports without a time control are kept.
-const isSlow = tc => !tc || tc === 'rapid' || !!(S && S.allTc);
+const isSlow = tc => !tc || tc === 'rapid' || !!(S && (S.allTc || (S.tcMode === 'blitz' && tc === 'blitz')));
 function tcCounts() { const g = Object.values(S.games); return { slow: g.filter(x => isSlow(x.tc)).length, fast: g.filter(x => !isSlow(x.tc)).length }; }
 function summaries() { return Object.values(S.games).filter(g => isSlow(g.tc)).map(g => g.sum).filter(Boolean).sort((a, b) => a.date - b.date); }
 function allEvents() {
@@ -308,7 +312,7 @@ function boardHTML(fen, o) {
 }
 // coloured arrows over the board: bad = your move, opp = opponent's reply, best = the right move
 function arrowsSVG(arrows, flip) {
-  const col = { bad: '#e5484d', opp: '#f59e0b', best: '#22a06b' };
+  const col = { bad: '#e5484d', opp: '#f59e0b', best: '#22a06b', a: '#2f6fde', b: '#8b5cf6' };
   const xy = sq => { const f = sq.charCodeAt(0) - 97, r = +sq[1]; return [(flip ? 7 - f : f) + 0.5, (flip ? r - 1 : 8 - r) + 0.5]; };
   let d = '<defs>' + Object.entries(col).map(([k, c]) => `<marker id="ah-${k}" viewBox="0 0 4 4" refX="2" refY="2" markerWidth="2.2" markerHeight="2.2" orient="auto"><path d="M0,0 L4,2 L0,4 z" fill="${c}"/></marker>`).join('') + '</defs>';
   for (const a of arrows) {
@@ -354,37 +358,34 @@ function shell(inner, redraw) {
   window.scrollTo(0, 0);
 }
 
+const QUOTE = () => `<blockquote class="quote"><p>${L('<span class="q1">Сильнее не от <s>новых дебютов</s>,</span><span class="q2">а от того, что реже зеваешь.</span>', '<span class="q1">Not by knowing <s>more openings</s>.</span><span class="q2">By blundering less.</span>')}</p><cite>— ${L('Тима', 'Tima')}</cite></blockquote>`;
 function startScreen(err) {
   const last = LS.get('coach:last', '');
   shell(`
-  <section class="hero band">
-    <div class="hero-in">
-      <h1>${L('Учись на своих же партиях', 'Learn from your own games')}</h1>
-      <p class="lead">${L('Найду ошибку, которую ты повторяешь, и дам урок на твоих позициях.', 'I find the mistake you repeat and train it on your own positions.')}</p>
-      <form id="f" class="start" autocomplete="off">
-        <label for="u" class="sr">${L('Ник на Chess.com', 'Chess.com username')}</label>
-        <input id="u" name="u" placeholder="${L('Твой ник на Chess.com', 'Your Chess.com username')}" value="${esc(last)}" required spellcheck="false" autocapitalize="off">
-        <button class="btn big" type="submit">${L('Разобрать мои партии', 'Analyse my games')}</button>
-      </form>
-      ${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
-      <p class="sub">${L('Или', 'Or')} <label class="link" for="pgn">${L('загрузи файл PGN', 'upload a PGN file')}</label> ${L('с партиями.', 'with your games.')} <input type="file" id="pgn" accept=".pgn,text/plain" hidden></p>
-    </div>
-    <div class="hero-pic" aria-hidden="true">${boardHTML('r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4', { small: true, hl: { h5: 'from', f7: 'to' } })}</div>
-  </section>
-  <section class="band how">
-    <div class="steps">
-      <div><b>1</b><h3>${L('Разбор', 'Analysis')}</h3><p>${L(`Stockfish проверяет ${WANT} последних партий в рапид.`, `Stockfish checks your last ${WANT} rapid games.`)}</p></div>
-      <div><b>2</b><h3>${L('3 твои ошибки', 'Your 3 mistakes')}</h3><p>${L('Только те, что повторяются.', 'Only the ones that repeat.')}</p></div>
-      <div><b>3</b><h3>${L('Урок на 4 минуты', 'A 4-minute lesson')}</h3><p>${L('Смотришь, как ошибся, и сам находишь ход лучше.', 'Watch the mistake, then find a better move yourself.')}</p></div>
-    </div>
+  <section class="band hero2">
+    <p class="brand"><i></i>rapidhomies</p>
+    ${QUOTE()}
+    <p class="lead">${L('Разберу твои партии, найду зевки, которые ты повторяешь, и дам план на 10 минут в день.', 'I analyse your games, find the blunders you repeat, and give you a 10-minute daily plan.')}</p>
+    <form id="f" class="start" autocomplete="off">
+      <label for="u" class="sr">${L('Ник на Chess.com', 'Chess.com username')}</label>
+      <input id="u" name="u" placeholder="${L('Ник на Chess.com', 'Chess.com username')}" value="${esc(last)}" required spellcheck="false" autocapitalize="off">
+      <button class="btn big" type="submit">${L('Разобрать мои партии →', 'Analyse my games →')}</button>
+    </form>
+    ${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
+    <p class="sub">${L('Или', 'Or')} <label class="link" for="pgn">${L('загрузи файл PGN', 'upload a PGN file')}</label>. <input type="file" id="pgn" accept=".pgn,text/plain" hidden></p>
+    <ol class="how3">
+      <li><b>01</b><span>${L(`Stockfish разбирает ${WANT} последних партий`, `Stockfish checks your last ${WANT} games`)}<small>${L('Рапид. Если рапида мало, добавлю блиц.', 'Rapid. If there is little rapid, I add blitz.')}</small></span></li>
+      <li><b>02</b><span>${L('Делю ошибки на зевки и ошибки расчёта', 'I split mistakes into blunders and calculation errors')}<small>${L('Зевки лечит привычка, расчёт — задачи.', 'Habit fixes blunders, puzzles fix calculation.')}</small></span></li>
+      <li><b>03</b><span>${L('План на каждый день', 'A plan for every day')}<small>${L('Проверка перед ходом, урок на твоих позициях, задачи.', 'Blunder check, a lesson on your positions, puzzles.')}</small></span></li>
+    </ol>
     <details class="why"><summary>${L('Почему это работает', 'Why this works')}</summary><ul>
       ${L(`<li><b>Сам ищешь ход, а не смотришь разбор.</b> Попытка вспомнить и найти ответ запоминается лучше, чем перечитывание (Roediger и Karpicke, 2006). Даже неудачная попытка перед ответом помогает (Kornell и соавт., 2009).</li>
       <li><b>Повтор через паузу.</b> Позиция возвращается через 1, 3, 7 и 21 день: распределённая практика надёжнее, чем всё за один раз (Cepeda и соавт., 2006).</li>
-      <li><b>Твои ошибки, а не чужие задачи.</b> Целенаправленная работа над своими слабостями с быстрой обратной связью — основа «осознанной практики»; у шахматистов сильнее всего с рейтингом связана именно серьёзная самостоятельная работа (Charness и соавт., 2005).</li>
+      <li><b>Привычка против зевков.</b> Большинство партий до 1800 решают не знания, а зевки. Короткая проверка перед каждым ходом (Дэн Хейсман, «проверка на безопасность») их убирает.</li>
       <li><b>Честная статистика.</b> Ошибка считается на каждую подходящую позицию, а «стало лучше» пишется только если разница больше случайной.</li>`,
       `<li><b>You find the move instead of reading an analysis.</b> Trying to recall and find the answer sticks better than re-reading (Roediger and Karpicke, 2006). Even a failed attempt before seeing the answer helps (Kornell et al., 2009).</li>
       <li><b>Spaced repeats.</b> A position comes back after 1, 3, 7 and 21 days: spread-out practice works better than doing it all at once (Cepeda et al., 2006).</li>
-      <li><b>Your mistakes, not someone else's puzzles.</b> Focused work on your own weaknesses with quick feedback is the core of deliberate practice; in chess, serious study alone is what relates most strongly to rating (Charness et al., 2005).</li>
+      <li><b>A habit against blunders.</b> Below 1800 most games are decided by blunders, not knowledge. A short check before every move (Dan Heisman's "safety check") removes them.</li>
       <li><b>Honest numbers.</b> Mistakes are counted per position where they were possible, and "better" is shown only when the difference is bigger than chance.</li>`)}
     </ul></details>
   </section>`, () => startScreen(err));
@@ -396,8 +397,7 @@ let lastLoad = [0, null, null];
 let WAIT = null; // puzzles while the first analysis runs (see waitStart)
 function loadingScreen() {
   shell(`<section class="band load"><div class="card loadcard">
-    <div class="wow" role="note">${L(`<p class="w1">Сильные игроки отличаются не тем, что знают <s>больше дебютов</s>,</p><p class="w2">а тем, что <mark>реже «зевают»</mark>.</p><p class="w3">Это и будем тренировать.</p>`,
-      `<p class="w1">Strong players don't stand out by knowing <s>more openings</s>,</p><p class="w2">but by <mark>blundering less often</mark>.</p><p class="w3">That is what we will train.</p>`)}</div>
+    <div class="loadq">${QUOTE()}</div>
     <div class="ring"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" class="track"/><circle cx="60" cy="60" r="52" class="bar" id="bar"/></svg><span id="pct">0%</span></div>
     <h2 id="lt">${L('Скачиваю партии…', 'Downloading games…')}</h2><p id="ls" class="muted">${L('Это нужно сделать только один раз.', 'This only needs to happen once.')}</p>
     <div id="wgo"></div>
@@ -443,7 +443,7 @@ async function begin(user, opts) {
       if (!sent) setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`));
       send(rapid.slice(sent, WANT));
     }).then(got => {
-      S.allTc = got.all;
+      S.allTc = got.mode === 'all'; S.tcMode = got.mode;
       send(got.list.slice(sent));
       F.end(got.list.length ? null : new Error('nogames'));
     }, e => F.end(e));
@@ -528,10 +528,12 @@ function unseenCount() { return lessonEvents(true).filter(e => !usedPos(e.id)).l
 
 // ---------------- home (Chess DNA + lesson + progress) ----------------
 function tcLine() {
-  const n = tcCounts().slow;
-  const g = C.plural(n, 'партия', 'партии', 'партий');
-  if (S.allTc) return `<p class="band tcline">${L(`Партий в рапид почти нет, поэтому разбираю все партии: ${n} ${g}.`, `Almost no rapid games, so I analyse all games: ${n}.`)}</p>`;
-  return `<p class="band tcline">${L(`Разбираю партии в рапид: ${n} ${g}.`, `Rapid games analysed: ${n}.`)}${n < 25 ? ' ' + L('Чем больше партий, тем точнее выводы: нажми «Ещё» → «+ старые партии».', 'More games give sharper conclusions: open More → older games.') : ''}</p>`;
+  const g = Object.values(S.games), n = g.filter(x => isSlow(x.tc)).length;
+  const r = g.filter(x => x.tc === 'rapid').length, b = g.filter(x => x.tc === 'blitz' && isSlow(x.tc)).length;
+  const P = k => C.plural(k, 'партия', 'партии', 'партий');
+  if (S.allTc) return L(`Рапида и блица почти нет, поэтому беру все партии: ${n}.`, `Almost no rapid or blitz, so I use all games: ${n}.`);
+  if (S.tcMode === 'blitz') return L(`Рапида мало (${r}), поэтому добавил блиц: ${b} ${P(b)}.`, `Little rapid (${r}), so I added blitz: ${b} games.`);
+  return L(`${n} ${P(n)} в рапид.`, `${n} rapid games.`) + (n < 25 ? ' ' + L('Больше партий — точнее выводы.', 'More games, sharper conclusions.') : '');
 }
 function home(note) {
   if (!note && STFULL) note = L('Память браузера заполнена: часть старых партий не сохранилась. Освободи место или удали другого игрока.', 'Browser storage is full: some older games were not saved. Free up space or remove another player.');
@@ -558,6 +560,9 @@ function home(note) {
   const minePos = T3.length ? allPos.filter(e => T3.some(x => x.pred(e))) : allPos;
   const usePos = minePos.length >= 4 ? minePos : allPos;
   const pool = usePos.length, unseen = usePos.filter(e => !usedPos(e.id)).length;
+  const steps = planSteps(), next = steps.find(s => !s.done);
+  const nAll = allPos.length, nTech = allPos.filter(tech).length;
+  for (const t of T3) { const l = allPos.filter(t.pred); t.tech = l.filter(tech).length * 2 >= l.length; }
 
   const inSet = new Set([...((S.day && S.day.ids) || []), ...((S.extra && S.extra.ids) || [])]);
   const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => byStrong(a, b) || b.drop - a.drop)[0];
@@ -574,26 +579,34 @@ function home(note) {
   <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div>
     <div class="acts"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div></header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
-  ${tcLine()}
+  ${tcLine() ? `<p class="band tcline">${esc(tcLine())}</p>` : ''}
   <section class="band main">
-    <div class="card focus">
-      ${T3.length ? `<p class="kicker">${L('Ошибки, которые ты повторяешь', 'Mistakes you keep repeating')}</p>
-        <h2>${T3.length === 1 ? L('Твоя главная ошибка', 'Your main mistake') : L(`Твои ${T3.length} ошибки`, `Your ${T3.length} mistakes`)}</h2>
-        <ol class="top3">${T3.map((t, i) => `<li><button class="t3b" data-i="${i}" aria-expanded="false"><span class="t3t">${esc(t.title)}</span><small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small><span class="chev" aria-hidden="true">›</span></button><div class="t3p" hidden></div></li>`).join('')}</ol>
-        <p class="muted small">${L(`Урок: ${Math.min(6, T3.length * 2)} позиций из твоих партий. Сначала смотришь, как ошибся, потом сам находишь ход лучше.`, `Lesson: ${Math.min(6, T3.length * 2)} positions from your games. First you watch the mistake, then you find a better move.`)}</p>`
-      : `<h2>${L('Повторяющейся ошибки пока не видно', 'No repeating mistake yet')}</h2><p class="big">${L('Уроки всё равно будут: из позиций, где ты ошибался.', 'You still get lessons from the positions where you went wrong.')}</p>`}
-      ${evs.length ? `<button class="btn big" id="go">${doneToday ? L('Урок пройден ✓ Ещё урок', 'Lesson done ✓ Another lesson') : L('▶ Начать урок · 4 мин', '▶ Start the lesson · 4 min')}</button>` : `<p class="muted">${L('Позиций для урока пока нет: нужно больше партий.', 'No lesson positions yet: more games are needed.')}</p>`}
-      ${top ? `<details class="more"><summary>${L('Почему так и пример', 'Why, and an example')}</summary>
-        <p>${esc(C.CATS[top.cat].what)}</p><p class="ev">${evidence(top, dna)}</p>
-        ${ex ? exampleBlock(ex) : ''}${whyHTML(why)}</details>` : ''}
+    <div class="card plan">
+      <p class="kicker">${L('План на сегодня', "Today's plan")} · ~${steps.reduce((a, s) => a + s.min, 0)} ${L('мин', 'min')}</p>
+      <h2>${next ? L(`Шаг ${steps.indexOf(next) + 1} из ${steps.length}: ${next.t}`, `Step ${steps.indexOf(next) + 1} of ${steps.length}: ${next.t}`) : L('План на сегодня выполнен ✓', "Today's plan is done ✓")}</h2>
+      <ol class="plansteps">${steps.map((s, i) => `<li><button class="pst${s.done ? ' done' : s === next ? ' cur' : ''}" data-k="${s.k}"><span class="pn">${s.done ? '✓' : i + 1}</span><span class="pt"><b>${esc(s.t)}</b><small>${esc(s.d)} · ${s.min} ${L('мин', 'min')}</small></span><span class="chev" aria-hidden="true">›</span></button></li>`).join('')}</ol>
+      <button class="btn big" id="go">${next ? `▶ ${L('Начать', 'Start')}: ${esc(next.t.toLowerCase())}` : L('▶ Ещё тренировка из моих партий', '▶ More training from my games')}</button>
+      ${streakNow() ? `<p class="muted small center">${L(`Серия: ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</p>` : ''}
     </div>
   </section>
-  ${pool ? `<section class="band"><div class="card train">
-    <h2 class="h">${L('Тренируй свои ошибки', 'Train your mistakes')}</h2>
-    <p class="muted small">${T3.length && usePos === minePos ? L(`Задачи из твоих партий на ${T3.length === 1 ? 'твою главную ошибку' : `твои ${T3.length} ошибки`}. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games on your ${T3.length === 1 ? 'main mistake' : T3.length + ' mistakes'}. New positions: ${unseen} of ${pool}.`) : L(`Задачи из твоих партий. Новых позиций: ${unseen} из ${pool}.`, `Puzzles from your own games. New positions: ${unseen} of ${pool}.`)}</p>
-    <button class="btn big" id="more">${unseen ? L('▶ Тренировать мои ошибки', '▶ Train my mistakes') : L('▶ Повторить трудные позиции', '▶ Repeat the hard positions')}</button>
+  ${nAll ? `<section class="band"><div class="card diag">
+    <p class="kicker">${L('Диагноз', 'Diagnosis')}</p>
+    <h2>${L(`${nAll} ${C.plural(nAll, 'ошибка', 'ошибки', 'ошибок')} в твоих партиях`, `${nAll} mistakes in your games`)}</h2>
+    <div class="dbar"><div class="drow"><span>${L('Зевки', 'Blunders')}<small>${L('видно за один ход', 'visible in one move')}</small></span><b>${nTech}</b><i style="--w:${Math.round(nTech / nAll * 100)}%"></i></div>
+      <div class="drow calc"><span>${L('Ошибки расчёта', 'Calculation mistakes')}<small>${L('нужно было считать', 'needed calculation')}</small></span><b>${nAll - nTech}</b><i style="--w:${Math.round((nAll - nTech) / nAll * 100)}%"></i></div></div>
+    <p>${nTech * 2 >= nAll ? L('Больше половины — зевки. Их лечит привычка, а не новые знания: поэтому план начинается с проверки перед ходом.', 'More than half are blunders. A habit fixes them, not more knowledge: so the plan starts with a blunder check.') : L('Главное у тебя — расчёт: уроки на позициях, где надо было считать. Проверку перед ходом всё равно держи.', 'Your main issue is calculation: lessons use positions where you had to calculate. Keep the blunder check anyway.')}</p>
+  </div></section>` : ''}
+  ${T3.length ? `<section class="band"><div class="card focus">
+    <p class="kicker">${L('Над чем работаем', 'What we work on')}</p>
+    <h2>${T3.length === 1 ? L('Твоя главная ошибка', 'Your main mistake') : L(`${T3.length} ошибки, которые ты повторяешь`, `${T3.length} mistakes you keep repeating`)}</h2>
+    <ol class="top3">${T3.map((t, i) => `<li><button class="t3b" data-i="${i}" aria-expanded="false"><span class="t3t">${esc(t.title)}<em class="tk ${t.tech ? 'tb' : 'tc'}">${t.tech ? L('зевок', 'blunder') : L('расчёт', 'calculation')}</em></span><small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small><span class="chev" aria-hidden="true">›</span></button><div class="t3p" hidden></div></li>`).join('')}</ol>
+    ${top ? `<details class="more"><summary>${L('Почему так и пример', 'Why, and an example')}</summary>
+      <p>${esc(C.CATS[top.cat].what)}</p><p class="ev">${evidence(top, dna)}</p>
+      ${ex ? exampleBlock(ex) : ''}${whyHTML(why)}</details>` : ''}
   </div></section>` : ''}
   <section class="band"><details class="card moreall"><summary>${L('Ещё', 'More')}</summary>
+    ${pool ? `<div class="row"><button class="btn ghost" id="more">${unseen ? L('Тренировать мои ошибки', 'Train my mistakes') : L('Повторить трудные позиции', 'Repeat the hard positions')}</button></div>
+    <p class="muted small">${L(`Новых позиций из твоих партий: ${unseen} из ${pool}.`, `New positions from your games: ${unseen} of ${pool}.`)}</p>` : ''}
     <div class="daily">
       <div class="dhead"><h3 class="h">${L('Задачи из базы на твои темы', 'Puzzles from the database on your themes')}</h3>${streakNow() ? `<span class="streak">${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</span>` : ''}</div>
       <p class="muted small">${esc(dailyThemes().map(x => (THEME_NAME()[x.theme] || x.theme) + (x.n ? ` (${x.n})` : '')).join(' · '))}</p>
@@ -614,7 +627,8 @@ function home(note) {
   </details></section>
   <footer class="band foot"><details><summary>${L('Источники и данные', 'Credits and data')}</summary><p>${L('Оценки позиций', 'Position evaluations')}: <a href="https://stockfishchess.org" target="_blank" rel="noopener">Stockfish 18</a> (GPLv3), ${L('прямо в твоём браузере. Исходный код движка', 'right in your browser. Engine source code')}: <a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noopener">stockfish.js</a>. ${L('Фигуры', 'Pieces')}: Colin M.L. Burnett, CC BY-SA 3.0. ${L('Партии: публичный API Chess.com. Новые задачи: открытая база lichess.org (CC0). Дебюты: lichess-org/chess-openings (CC0). Данные хранятся только на этом устройстве.', 'Games: the public Chess.com API. New puzzles: the open lichess.org database (CC0). Openings: lichess-org/chess-openings (CC0). Your data stays on this device only.')} <button class="link" id="wipe">${L('Удалить мои данные', 'Delete my data')}</button></p></details></footer>`, () => home(note));
 
-  if ($('#go')) $('#go').onclick = () => lesson();
+  $('#go').onclick = () => (next ? next.go() : extraLesson());
+  document.querySelectorAll('.pst').forEach(b => b.onclick = () => { const st = steps.find(x => x.k === b.dataset.k); if (st) st.go(); });
   document.querySelectorAll('.t3b').forEach(b => b.onclick = () => {
     const t = T3[+b.dataset.i], pan = b.nextElementSibling, open = pan.hidden;
     pan.hidden = !open; b.setAttribute('aria-expanded', open); b.classList.toggle('on', open);
@@ -672,7 +686,7 @@ function progressHTML(pv, dna) {
 const BOX_DAYS = [0, 1, 3, 7, 21];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const safeUrl = u => (/^https:\/\/(www\.)?(chess\.com|lichess\.org)\//i.test(u || '') ? u : '');
-const sess = () => (S.mode === 'extra' && S.extra ? S.extra : S.mode === 'daily' && S.daily ? S.daily : S.day);
+const sess = () => (S.mode === 'extra' && S.extra ? S.extra : S.mode === 'daily' && S.daily ? S.daily : S.mode === 'bc' && S.bc ? S.bc : S.day);
 const TIER = () => ({ easy: L('Лёгкая', 'Easy'), medium: L('Средняя', 'Medium'), hard: L('Сложная', 'Hard'), multi: L('Несколько ходов', 'Multi-move') });
 // the position before the opponent's last move (to tell a recapture from really winning material)
 const PREVFEN = new Map(); const GAMEFENS = new Map(); // parsed once per game
@@ -850,6 +864,113 @@ function t3Panel(t, pan) {
   pan.querySelector('[data-k=train]').onclick = () => trainList(list, t.title);
   ol.onclick = ev => { const b = ev.target.closest('.t3go'); const e = b && list.find(x => x.id === b.dataset.id); if (e) trainList([e], t.title); };
 }
+// ---------------- blunders vs thinking mistakes ----------------
+// A technical blunder: the opponent punished it in one move, or you missed a one-move win. It was not hard to see:
+// attention was elsewhere. A habit fixes it (Heisman's safety check before every move), not more knowledge.
+function tech(e) {
+  if (e._tk != null) return e._tk;
+  const v = e.cat === 'hang' || e.cat === 'threat' || (e.cat === 'king' && e.theirMate === 1) || e.punish === 'mate1'
+    || (e.lostMat >= 2 && e.punish === 'capture') || (e.cat === 'missed' && (e.myMate === 1 || freeTake(e)));
+  return (e._tk = !!v);
+}
+// positions for the blunder check: your move lost material at once, and a safe move existed
+const drillable = e => tech(e) && lossyE(e) && !!(e.played && e.best && e.played !== e.best && e.playedSan && e.bestSan);
+const bcPool = () => lessonEvents(true).filter(drillable);
+// lessons are for thinking mistakes; one-move blunders go to the blunder check (if enough positions are left)
+function lessonPool() { const all = lessonEvents(true); const calc = all.filter(e => !drillable(e)); return calc.length >= 6 && bcPool().length >= 3 ? calc : all; }
+const calcLessons = () => lessonPool().length < lessonEvents(true).length;
+
+// today's plan: blunder check, lesson, puzzles. Each step is done once a day; the home screen shows the next one.
+function planSteps() {
+  const t = today(), done = s => !!(s && s.date === t && s.finished);
+  const out = [];
+  if (bcPool().length >= 3) out.push({ k: 'bc', t: L('Проверка перед ходом', 'Blunder check'), d: L('5 позиций: заметь зевок до хода', '5 positions: spot the blunder before you move'), min: 2, done: done(S.bc), go: blunderCheck });
+  if (lessonEvents(true).length) out.push({ k: 'day', t: calcLessons() ? L('Урок: ошибки расчёта', 'Lesson: calculation mistakes') : L('Урок на твои ошибки', 'Lesson on your mistakes'), d: L('6 позиций из твоих партий', '6 positions from your games'), min: 5, done: done(S.day), go: lesson });
+  out.push({ k: 'pz', t: L('5 задач на твои темы', '5 puzzles on your themes'), d: L('новые задачи из базы lichess', 'new puzzles from the lichess database'), min: 3, done: done(S.daily), go: () => dailyPuzzles(false) });
+  return out;
+}
+const planNext = () => planSteps().find(s => !s.done);
+
+// ---------------- blunder check (one of two moves is the blunder you played) ----------------
+const BCQ = () => [L('Что атакует его последний ход?', 'What does their last move attack?'), L('Что он может бить и чем шаховать после моего хода?', 'After my move, what can they capture or check?'), L('Что мой ход оставляет без защиты?', 'What does my move leave unprotected?')];
+const bcQi = e => (e.cat === 'threat' ? 0 : e.movedDefender ? 2 : 1);
+function buildBC() {
+  const t = today();
+  if (S.bc && S.bc.date === t && S.bc.ids.length && !S.bc.finished && S.bc.idx < S.bc.ids.length) return S.bc;
+  syncPos();
+  const pick = freshFirst(bcPool()).slice(0, 5);
+  S.bc = { date: t, ids: pick.map(e => e.id), meta: {}, order: {}, idx: 0, first: 0, finished: false, isBC: true };
+  save();
+  return S.bc;
+}
+function blunderCheck() {
+  const b = buildBC();
+  if (!b.ids.length) return home();
+  S.mode = 'bc'; save(); bcCard();
+}
+function bcCard() {
+  const day = S.bc;
+  const e = allEvents().find(x => x.id === day.ids[day.idx]);
+  if (!e || !drillable(e)) { day.idx++; save(); return day.idx < day.ids.length ? bcCard() : finish(); }
+  if (!(S.seen && S.seen[e.id])) { markSeen(e.id); save(); }
+  day.order = day.order || {};
+  if (day.order[e.id] == null) { day.order[e.id] = Math.random() < 0.5 ? 0 : 1; save(); }
+  const bad = { uci: e.played, san: e.playedSan, ok: false }, good = { uci: e.best, san: e.bestSan, ok: true };
+  const opts = day.order[e.id] ? [good, bad] : [bad, good];
+  const flip = e.color === 'b', token = {};
+  const alive = () => token === cardToken && $('#bcmsg');
+  const hl0 = e.prev ? { [e.prev.slice(0, 2)]: 'last', [e.prev.slice(2, 4)]: 'last' } : {};
+  const qi = bcQi(e);
+  shell(`<header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
+    <div class="dots">${day.ids.map((_, i) => `<span class="${i < day.idx ? 'on' : i === day.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
+  <section class="band lesson bc">
+    <p class="kicker">${L('Проверка перед ходом', 'Blunder check')}</p>
+    <h2>${L('Один ход — зевок. Какой сыграешь?', 'One move is a blunder. Which do you play?')}</h2>
+    <div class="play"><div class="pcol"><div class="bwrap">${EVBAR.replace('class="evbar"', 'class="evbar" style="visibility:hidden"')}<div id="bd"></div></div></div>
+      <div class="side">
+        <p class="meta">${L(`Ты — <b>${flip ? 'чёрные' : 'белые'}</b> · ход ${e.moveNo}`, `You are <b>${flip ? 'Black' : 'White'}</b> · move ${e.moveNo}`)}<br><span class="muted small">vs ${esc(e.opponent || '?')}, ${esc(fmtDate(e.date))}${e.prevSan ? ' · ' + L('соперник сыграл', 'opponent played') + ' <b>' + esc(SN(e.prevSan)) + '</b>' : ''}</span></p>
+        <div class="bcopts">${opts.map((o, k) => `<button class="bco ${k ? 'b' : 'a'}" data-k="${k}"><i>${k ? 'B' : 'A'}</i><b>${esc(SN(o.san))}</b></button>`).join('')}</div>
+        <div id="bcmsg" class="msg" aria-live="polite"></div>
+        <div id="after"></div></div></div>
+  </section>`, null);
+  cardToken = token;
+  $('#back').onclick = () => home();
+  paintBoard($('#bd'), e.fen, { flip, hl: hl0, arrows: opts.map((o, k) => ({ uci: o.uci, c: k ? 'b' : 'a' })) });
+  let busy = false;
+  document.querySelectorAll('.bco').forEach(b => b.onclick = async () => {
+    if (busy) return; busy = true;
+    const o = opts[+b.dataset.k];
+    document.querySelectorAll('.bco').forEach(x => { x.disabled = true; x.classList.add(opts[+x.dataset.k].ok ? 'good' : 'bad'); });
+    b.classList.add('pick');
+    // the card: a right first answer moves it up, a wrong one brings it back later (same as the lessons)
+    const c = S.cards[e.id] || { box: 0, n: 0, ok: 0 };
+    if (o.ok) day.first++;
+    if (c.last !== today()) { c.n++; if (o.ok) c.ok++; c.lastOk = o.ok; c.box = o.ok ? Math.min(4, c.box + 1) : 1; c.due = addDays(today(), BOX_DAYS[c.box]); c.last = today(); S.cards[e.id] = c; }
+    markSeen(e.id); bumpStreak(); save();
+    if (window.RHA) window.RHA.track({ first: o.ok });
+    paintBoard($('#bd'), e.fen, { flip, hl: hl0 });
+    await slideMove(o.uci, $('#bd'), 450); if (!alive()) return;
+    const ch = new Chess(e.fen);
+    try { ch.move({ from: o.uci.slice(0, 2), to: o.uci.slice(2, 4), promotion: o.uci[4] || 'q' }); } catch (err) {}
+    paintBoard($('#bd'), ch.fen(), { flip, hl: { [o.uci.slice(0, 2)]: 'from', [o.uci.slice(2, 4)]: o.ok ? 'to' : 'bad' } });
+    if (!o.ok && e.replyUci) {
+      await sleep(350); if (!alive()) return;
+      await slideMove(e.replyUci, $('#bd'), 450); if (!alive()) return;
+      try { ch.move({ from: e.replyUci.slice(0, 2), to: e.replyUci.slice(2, 4), promotion: e.replyUci[4] || 'q' }); } catch (err) {}
+      paintBoard($('#bd'), ch.fen(), { flip, hl: { [e.replyUci.slice(0, 2)]: 'from', [e.replyUci.slice(2, 4)]: 'bad' } });
+    }
+    const why = plainWhy(e);
+    $('#bcmsg').className = 'msg ' + (o.ok ? 'ok' : 'bad');
+    $('#bcmsg').innerHTML = o.ok
+      ? `<p><b>${L('Верно.', 'Right.')}</b> ${L(`В партии ты сыграл <b>${esc(SN(e.playedSan))}</b>.`, `In the game you played <b>${esc(e.playedSan)}</b>.`)} ${esc(why)}</p>`
+      : `<p><b>${L('Это и есть зевок.', 'That is the blunder.')}</b> ${esc(why)} ${L(`Надо было <b>${esc(SN(e.bestSan))}</b>.`, `<b>${esc(e.bestSan)}</b> was right.`)}</p>`;
+    $('#after').innerHTML = `<div class="bcq"><p class="muted small">${L('Перед каждым ходом — 3 вопроса:', 'Before every move, 3 questions:')}</p><ol>${BCQ().map((q, i) => `<li class="${i === qi ? 'hit' : ''}">${esc(q)}</li>`).join('')}</ol></div>
+      <button class="btn big" id="nx">${day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить', 'Finish')}</button>`;
+    $('#nx').onclick = () => { day.idx++; save(); day.idx < day.ids.length ? bcCard() : finish(); };
+    $('#nx').focus({ preventScroll: true });
+  });
+}
+
 // ---------------- positions already done never come back while new ones are left ----------------
 // seen: the position was shown; a card: it was answered. A wrong answer comes back only after the new ones run out.
 function usedPos(id) { return !!((S.seen && S.seen[id]) || S.cards[id]); }
@@ -941,7 +1062,7 @@ function buildDay() {
   const t = today();
   if (S.day && S.day.date === t && S.day.ids.length && S.day.meta) return S.day;
   syncPos();
-  const { ids, meta } = pickSet(lessonEvents(true), new Set());
+  const { ids, meta } = pickSet(lessonPool(), new Set());
   S.day = { date: t, ids, meta, idx: 0, first: 0, finished: false };
   save();
   return S.day;
@@ -949,7 +1070,7 @@ function buildDay() {
 function buildExtra() {
   const exclude = new Set([...(S.day && S.day.date === today() ? S.day.ids : []), ...(S.extra ? S.extra.ids : [])]);
   syncPos();
-  const T = topThree(), all = lessonEvents(true);
+  const T = topThree(), all = lessonPool();
   let mine = T.length ? all.filter(e => T.some(x => x.pred(e))) : all;
   // no new positions left on the 3 mistakes: take new ones from any mistake before repeating
   if (!mine.some(e => !usedPos(e.id)) && all.some(e => !usedPos(e.id))) mine = all;
@@ -1800,7 +1921,7 @@ function streakNow() { if (window.RHA) return window.RHA.streakNow(); const s = 
 function finish() {
   const day = sess(); day.finished = true;
   if (window.RHA) window.RHA.track({ finished: true });
-  if (day.isDaily) { save(); return finishView(); }
+  if (day.isDaily || day.isBC) { save(); return finishView(); }
   if (day.extra) S.log = (S.log || []).concat([{ date: day.date, total: day.ids.length, first: day.first, x: 1 }]);
   else S.log = (S.log || []).filter(x => x.date !== day.date || x.x).concat([{ date: day.date, total: day.ids.length, first: day.first }]);
   save();
@@ -1810,18 +1931,21 @@ function finishView() {
   const day = sess();
   const top = C.buildDNA(summaries()).ranked[0];
   const unseen = unseenCount();
+  const steps = planSteps(), next = steps.find(x => !x.done);
+  const kick = day.isBC ? L('Проверка пройдена', 'Blunder check done') : day.isDaily ? L('Новые задачи решены', 'New puzzles done') : day.extra ? L('Задачи решены', 'Puzzles done') : L('Урок дня пройден', 'Today\'s lesson is done');
+  const rule = day.isBC ? L('Перед каждым ходом: что атакует его ход и что он сможет взять после моего?', 'Before every move: what does their move attack, and what can they take after mine?') : top ? C.CATS[top.cat].rule : C.CATS.missed.rule;
   shell(`<section class="band done"><div class="card focus">
-    <p class="kicker">${day.isDaily ? L('Новые задачи решены', 'New puzzles done') : day.extra ? L('Задачи решены', 'Puzzles done') : L('Урок дня пройден', 'Today\'s lesson is done')}${streakNow() ? ' · ' + L(`серия ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`) : ''}</p>
-    <h2>${L(`${day.first} из ${day.ids.length} — с первой попытки`, `${day.first} of ${day.ids.length} on the first try`)}</h2>
-    <p class="big">${top ? L('В следующей партии держи в голове одно правило:', 'In your next game, keep one rule in mind:') : L('Правило на следующую партию:', 'A rule for your next game:')}</p>
-    <p class="rule">${esc(top ? C.CATS[top.cat].rule : C.CATS.missed.rule)}</p>
-    <p>${day.isDaily ? L('Завтра будут новые задачи на твои темы. Каждый день подряд продлевает серию.', 'Tomorrow there will be new puzzles on your themes. Every day in a row extends your streak.') : L('Завтра будет новый урок. Позиции, где ты ошибся, вернутся через пару дней. Сыграй несколько партий и нажми «Обновить партии»: я посмотрю, стала ли ошибка реже.', 'Tomorrow there will be a new lesson. Positions you got wrong will come back in a couple of days. Play a few games and press "Refresh games": I will check whether the mistake got rarer.')}</p>
-    <button class="btn big" id="more">${day.isDaily ? L('Ещё 5 задач', '5 more puzzles') : unseen ? L('Из моих партий', 'From my games') : L('Повторить трудные', 'Repeat the hard ones')}</button>
-    ${day.isDaily ? '' : `<button class="btn big ghost" id="dailyb">${L('Новые задачи на мои темы', 'New puzzles on my themes')}</button>`}
+    <p class="kicker">${kick}${streakNow() ? ' · ' + L(`серия ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')}`, `${streakNow()}-day streak`) : ''}</p>
+    <h2>${day.isBC ? L(`${day.first} из ${day.ids.length} — без зевка`, `${day.first} of ${day.ids.length} without a blunder`) : L(`${day.first} из ${day.ids.length} — с первой попытки`, `${day.first} of ${day.ids.length} on the first try`)}</h2>
+    <p class="big">${L('В следующей партии держи в голове:', 'In your next game, keep in mind:')}</p>
+    <p class="rule">${esc(rule)}</p>
+    ${next ? `<button class="btn big" id="nxs">${L(`Дальше: шаг ${steps.indexOf(next) + 1} — ${esc(next.t.toLowerCase())}`, `Next: step ${steps.indexOf(next) + 1}, ${esc(next.t.toLowerCase())}`)}</button>`
+      : `<p>${L('План на сегодня выполнен ✓ Завтра будет новый. Сыграй пару партий и нажми «Обновить партии».', "Today's plan is done ✓ A new one comes tomorrow. Play a few games and press Refresh games.")}</p>
+    <button class="btn big ghost" id="more">${day.isDaily ? L('Ещё 5 задач', '5 more puzzles') : unseen ? L('Ещё из моих партий', 'More from my games') : L('Повторить трудные', 'Repeat the hard ones')}</button>`}
     <button class="btn big ghost" id="h">${L('На главную', 'Home')}</button></div></section>`, () => finishView());
   $('#h').onclick = () => home();
-  $('#more').onclick = () => (day.isDaily ? dailyPuzzles(true) : extraLesson());
-  if ($('#dailyb')) $('#dailyb').onclick = () => dailyPuzzles(false);
+  if ($('#nxs')) $('#nxs').onclick = () => next.go();
+  if ($('#more')) $('#more').onclick = () => (day.isDaily ? dailyPuzzles(true) : extraLesson());
   if (window.RHA) window.RHA.nudge($('.done .card'));
 }
 
