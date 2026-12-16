@@ -2377,7 +2377,7 @@ function trainer(famName, color, startFen, startLine) {
   app.onclick = null;
   const TT = (trainerTok = {});
   const alive = () => trainerTok === TT && TT.sc === screenTok;
-  const T = openingTree(); const F = T.fam.get(famName);
+  const T = openingTree(); const F = T.fam.get(famName) || { name: famName, root: startLine || [], lines: [] };
   const st = { mode: 'explore', color, hist: [], fen: null, last: null, drillOk: 0, drillBad: 0, busy: false, watch: null, dtok: null };
   const rootMoves = startLine || F.root || [];
   st.base = startFen || new Chess().fen();
