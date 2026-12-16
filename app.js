@@ -976,10 +976,10 @@ function bcCard() {
       try { ch.move({ from: e.replyUci.slice(0, 2), to: e.replyUci.slice(2, 4), promotion: e.replyUci[4] || 'q' }); } catch (err) {}
       paintBoard($('#bd'), ch.fen(), { flip, hl: { [e.replyUci.slice(0, 2)]: 'from', [e.replyUci.slice(2, 4)]: 'bad' } });
     }
-    const why = plainWhy(e, true);
+    const why = plainWhy(e, true), pm = L(SN(e.playedSan), e.playedSan);
     $('#bcmsg').className = 'msg ' + (o.ok ? 'ok' : 'bad');
     $('#bcmsg').innerHTML = o.ok
-      ? `<p><b>${L('Верно.', 'Right.')}</b> ${esc(why)}</p>`
+      ? `<p><b>${L('Верно.', 'Right.')}</b> ${why && !why.includes(pm) ? L(`<b>${esc(pm)}</b> — зевок: `, `<b>${esc(pm)}</b> was the blunder: `) : ''}${esc(why)}</p>`
       : `<p><b>${L('Зевок.', 'Blunder.')}</b> ${why ? esc(why) : L(`Лучше <b>${esc(SN(e.bestSan))}</b>.`, `<b>${esc(e.bestSan)}</b> was better.`)}</p>`;
     $('#after').innerHTML = `<div class="nxbar"><button class="btn big" id="nx">${day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить', 'Finish')}</button></div>`;
     let gone = false;
