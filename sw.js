@@ -1,31 +1,37 @@
 /* rapidhomies service worker: makes the site installable, opens fast offline-tolerant, shows reminders. */
-const CACHE = 'rh-v43';
+const CACHE = 'rh-v44';
 const SHELL = ['/', '/index.html', '/chess.js', '/pieces.css', '/manifest.webmanifest', '/icons/icon-192.png'];
 
-// Firebase Cloud Messaging: only when the site is configured.
-try { importScripts('/firebase-config.js'); } catch (e) {}
-if (self.RH_FIREBASE && self.RH_FIREBASE.apiKey) {
-  try {
-    importScripts('/vendor/firebase/firebase-app-compat.js', '/vendor/firebase/firebase-messaging-compat.js');
-    firebase.initializeApp(self.RH_FIREBASE);
-    const messaging = firebase.messaging();
-    // Messages sent with a "notification" part are shown by the SDK itself; data-only ones are shown here.
-    messaging.onBackgroundMessage(m => {
-      if (m.notification) return;
-      const d = m.data || {};
-      if (!d.title) return;
-      self.registration.showNotification(d.title, { body: d.body || '', icon: '/icons/icon-192.png', badge: '/icons/badge-96.png', tag: 'rh-reminder', data: { link: d.link || '/' } });
-    });
-  } catch (e) { /* reminders off, the rest still works */ }
+// Reminders. The server sends data-only Web Push messages (through Firebase Cloud Messaging) and this
+// worker always shows them itself. The Firebase SDK is not loaded here on purpose: it hides a message
+// whenever a tab of the site is visible and hands it to the page, which then showed nothing.
+function payload(e) {
+  let j = {};
+  try { j = e.data ? e.data.json() : {}; } catch (x) { try { j = { data: { body: e.data.text() } }; } catch (y) {} }
+  const d = j.data || {}, n = j.notification || {}, o = j.fcmOptions || {};
+  return {
+    title: d.title || n.title || 'rapidhomies',
+    body: d.body || n.body || '',
+    link: d.link || o.link || n.click_action || '/?from=reminder',
+    tag: d.tag || n.tag || 'rh-reminder',
+  };
 }
+self.addEventListener('push', e => {
+  const p = payload(e);
+  e.waitUntil(self.registration.showNotification(p.title, {
+    body: p.body, icon: '/icons/icon-192.png', badge: '/icons/badge-96.png',
+    tag: p.tag, renotify: true, data: { link: p.link },
+  }));
+});
 
 self.addEventListener('notificationclick', e => {
-  const link = (e.notification.data && (e.notification.data.link || (e.notification.data.FCM_MSG && e.notification.data.FCM_MSG.fcmOptions && e.notification.data.FCM_MSG.fcmOptions.link))) || '/';
+  const d = e.notification.data || {};
+  const link = new URL(d.link || (d.FCM_MSG && d.FCM_MSG.fcmOptions && d.FCM_MSG.fcmOptions.link) || '/', location.origin);
   e.notification.close();
   e.waitUntil((async () => {
     const all = await clients.matchAll({ type: 'window', includeUncontrolled: true });
     for (const c of all) if (new URL(c.url).origin === location.origin) { await c.focus(); return; }
-    await clients.openWindow(link);
+    await clients.openWindow(link.origin === location.origin ? link.href : '/');
   })());
 });
 

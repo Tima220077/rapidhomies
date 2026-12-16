@@ -86,29 +86,42 @@ function due(u, now) {
   return true;
 }
 
+// one Web Push per device. Data-only on purpose: the site's service worker always shows it, also when a tab of
+// the site is open (a "notification" message is hidden by Firebase's SDK then). Urgency high wakes Android.
+function fcmBody(token, msg) {
+  return { message: {
+    token,
+    data: { title: msg.title, body: msg.body, link: SITE + '/?from=reminder', tag: 'rh-reminder' },
+    webpush: { headers: { Urgency: 'high', TTL: String(6 * 3600) } },
+  } };
+}
+const isDead = e => e.status === 404 || /UNREGISTERED|registration-token-not-registered|NOT_FOUND/.test(JSON.stringify(e.body || {}))
+  || (e.status === 400 && /INVALID_ARGUMENT/.test(JSON.stringify(e.body || {})) && /token/i.test(e.message || ''));
+
 async function send(uid, u, msg) {
-  const tokens = u.push.tokens.slice(-10);
-  let sent = 0; const dead = [];
+  const tokens = [...new Set(u.push.tokens)].slice(-10);
+  let sent = 0; const dead = [], errors = [];
   for (const token of tokens) {
-    try {
-      await gfetch(`https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send`, { message: {
-        token,
-        webpush: {
-          notification: { title: msg.title, body: msg.body, icon: SITE + '/icons/icon-192.png', badge: SITE + '/icons/badge-96.png', tag: 'rh-reminder', renotify: true },
-          fcm_options: { link: SITE + '/?from=reminder' },
-        },
-      } });
-      sent++;
-    } catch (e) {
-      const code = JSON.stringify(e.body || {});
-      if (e.status === 404 || /UNREGISTERED|INVALID_ARGUMENT/.test(code)) dead.push(token); else console.warn('fcm', uid, e.message);
+    try { await gfetch(`https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send`, fcmBody(token, msg)); sent++; }
+    catch (e) {
+      if (isDead(e)) dead.push(token);
+      else { errors.push(String(e.message || e.status).slice(0, 160)); console.warn('fcm', uid, e.status, e.message); }
     }
   }
   if (dead.length) await gfetch(`https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents:commit`, { writes: [{
     transform: { document: `projects/${PROJECT}/databases/(default)/documents/users/${uid}`,
       fieldTransforms: [{ fieldPath: 'push.tokens', removeAllFromArray: { values: dead.map(s => ({ stringValue: s })) } }] },
-  }] });
-  return { sent, dead: dead.length };
+  }] }).catch(e => console.warn('remind: could not drop dead tokens', uid, e.message));
+  return { sent, dead: dead.length, devices: tokens.length, errors };
+}
+
+// the last daily run, kept next to the day in meta/remind, so it can be checked later in the Firestore console
+async function saveRun(r) {
+  const n = k => ({ integerValue: String(r[k] || 0) });
+  await gfetch(`${FS()}/meta/remind?updateMask.fieldPaths=last`, { fields: { last: { mapValue: { fields: {
+    at: { timestampValue: new Date().toISOString() }, checked: n('checked'), due: n('due'), sent: n('sent'), removed: n('removed'), failed: n('failed'),
+    errors: { arrayValue: { values: (r.errors || []).slice(0, 5).map(s => ({ stringValue: s })) } },
+  } } } } }, 'PATCH').catch(e => console.warn('remind: could not save run', e.message));
 }
 
 async function getUser(uid) {
@@ -138,8 +151,10 @@ module.exports = async (req, res) => {
       const uid = r.ok && j.users && j.users[0] && j.users[0].localId;
       if (!uid) return res.status(401).json({ error: 'not signed in' });
       const u = await getUser(uid);
-      if (!u || !u.push || !Array.isArray(u.push.tokens) || !u.push.tokens.length) return res.status(200).json({ sent: 0, reason: 'no devices' });
-      return res.status(200).json(await send(uid, u, message(u, Date.now())));
+      if (!u || !u.push || !Array.isArray(u.push.tokens) || !u.push.tokens.length) return res.status(200).json({ sent: 0, devices: 0, reason: 'no devices' });
+      const out = await send(uid, u, message(u, Date.now()));
+      console.log('remind test', uid, JSON.stringify(out));
+      return res.status(200).json(out);
     }
 
     // health check: proves Vercel can reach Firestore; shows only a count
@@ -159,16 +174,24 @@ module.exports = async (req, res) => {
       from: [{ collectionId: 'users' }],
       where: { fieldFilter: { field: { fieldPath: 'push.on' }, op: 'EQUAL', value: { booleanValue: true } } },
     } });
-    let checked = 0, sent = 0, removed = 0;
+    const run = { checked: 0, due: 0, sent: 0, removed: 0, failed: 0, errors: [] };
     for (const row of q) {
       if (!row.document) continue;
-      checked++;
+      run.checked++;
       const uid = row.document.name.split('/').pop();
       const u = fields(row.document.fields);
       if (!due(u, now)) continue;
-      try { const r = await send(uid, u, message(u, now)); sent += r.sent; removed += r.dead; } catch (e) { console.warn('remind', uid, e.message); }
+      run.due++;
+      try {
+        const r = await send(uid, u, message(u, now));
+        run.sent += r.sent; run.removed += r.dead;
+        if (!r.sent) run.failed++;
+        run.errors.push(...r.errors);
+      } catch (e) { run.failed++; run.errors.push(String(e.message).slice(0, 160)); console.warn('remind', uid, e.message); }
     }
-    return res.status(200).json({ checked, sent, removed });
+    console.log('remind run', JSON.stringify(run));
+    await saveRun(run);
+    return res.status(200).json(run);
   } catch (e) {
     console.error(e);
     return res.status(500).json({ error: e.message });
@@ -178,3 +201,5 @@ module.exports.localDay = localDay;
 module.exports.due = due;
 module.exports.message = message;
 module.exports.fields = fields;
+module.exports.fcmBody = fcmBody;
+module.exports.isDead = isDead;
