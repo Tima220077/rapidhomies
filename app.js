@@ -1607,9 +1607,17 @@ function myElo() {
   const p = C.parseGame({ pgn: g.pgn, url: g.url, time_class: g.tc, end_time: g.end / 1000 }, S.user);
   return p && p.myElo;
 }
+// lichess levels are relative to ~1500 for a guest: pick the closest level
+const pzLevel = target => PZ_LEVELS.slice().sort((x, y) => Math.abs(1500 + x[1] - target) - Math.abs(1500 + y[1] - target))[0][0];
+// a lichess puzzle (game moves up to the puzzle + solution) as the board needs it, or null if the moves don't parse
+function pzFrom(id, pgn, solution, rating, themes, theme) {
+  const ch = new Chess(); let last = null;
+  try { for (const san of pgn.split(/\s+/).filter(Boolean)) { const mv = ch.move(san); last = mv.from + mv.to + (mv.promotion || ''); } } catch (e) { return null; }
+  return { id, fen: ch.fen(), prev: last, prevSan: pgn.split(/\s+/).pop(), solution, rating: +rating || null, themes, theme };
+}
 async function fetchPuzzle(theme, target, skip, tries) {
-  // lichess levels are relative to ~1500 for a guest: pick the closest level, then keep puzzles near the target rating
-  const lv = PZ_LEVELS.slice().sort((x, y) => Math.abs(1500 + x[1] - target) - Math.abs(1500 + y[1] - target))[0][0];
+  // pick the closest level, then keep puzzles near the target rating
+  const lv = pzLevel(target);
   let best = null;
   const n = tries || 7;
   for (let k = 0; k < n; k++) {
@@ -1622,9 +1630,8 @@ async function fetchPuzzle(theme, target, skip, tries) {
       j = await r.json();
     } catch (err) { if (k >= Math.min(2, n - 1) && !best) throw err; continue; } finally { clearTimeout(tm); }
     if ((S.seenPz || []).includes(j.puzzle.id) || (skip || []).includes(j.puzzle.id)) continue;
-    const ch = new Chess(); let last = null;
-    try { for (const san of j.game.pgn.split(/\s+/).filter(Boolean)) { const mv = ch.move(san); last = mv.from + mv.to + (mv.promotion || ''); } } catch (e) { continue; }
-    const pz = { id: j.puzzle.id, fen: ch.fen(), prev: last, prevSan: j.game.pgn.split(/\s+/).pop(), solution: j.puzzle.solution, rating: +j.puzzle.rating || null, themes: j.puzzle.themes, theme };
+    const pz = pzFrom(j.puzzle.id, j.game.pgn, j.puzzle.solution, j.puzzle.rating, j.puzzle.themes, theme);
+    if (!pz) continue;
     const d = Math.abs((pz.rating || 1500) - target);
     if (!best || d < best.d) best = { pz, d };
     if (d <= 150) break;
@@ -1686,17 +1693,41 @@ function waitStart(user) {
     waitFill();
   })();
 }
+// Short puzzles come in one batch per level from our own /api/pz (cached for everyone, see api/pz.js):
+// one quick request, and no lichess request limit for the player. Straight lichess requests are the backup.
+const PZ_POOL = {};
+function pzPool(lv) {
+  if (!PZ_POOL[lv]) PZ_POOL[lv] = (async () => {
+    const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 6000);
+    try {
+      const r = await fetch('/api/pz?d=' + lv, { signal: ac.signal });
+      if (!r.ok) throw new Error('pz' + r.status);
+      const j = await r.json();
+      return (j.puzzles || []).map(x => pzFrom(x.id, x.pgn, x.solution, x.rating, x.themes, (x.themes || []).find(t => THEME_NAME()[t] && t !== 'short') || 'short')).filter(Boolean);
+    } catch (e) { PZ_POOL[lv] = null; return []; } finally { clearTimeout(tm); }
+  })();
+  return PZ_POOL[lv];
+}
+async function poolPuzzle(W) {
+  const seen = new Set([...(S.seenPz || []), ...W.seen]);
+  const all = (await pzPool(pzLevel(W.target))).filter(p => !seen.has(p.id) && Math.ceil(p.solution.length / 2) <= 3);
+  if (!all.length) return null;
+  // closest to the player's rating, with a little variety among the closest few
+  all.sort((a, b) => Math.abs((a.rating || 1500) - W.target) - Math.abs((b.rating || 1500) - W.target));
+  return all[Math.floor(Math.random() * Math.min(4, all.length))];
+}
 async function waitFill() {
   const W = WAIT; if (!W || W.busy || W.done) return;
   W.busy = true;
   try {
     while (WAIT === W && !W.done && W.q.length < 2 && W.fails < 5) {
       const th = WAIT_THEMES[W.ti++ % WAIT_THEMES.length];
-      let pz = null; try { pz = await fetchPuzzle(th, W.target, W.seen, 3); } catch (e) {}
+      let pz = null; try { pz = await poolPuzzle(W); } catch (e) {}
+      if (!pz) try { pz = await fetchPuzzle(th, W.target, W.seen, 2); } catch (e) {}
       if (WAIT !== W) return;
       if (pz && !W.seen.includes(pz.id)) {
         W.seen.push(pz.id);
-        if (Math.ceil(pz.solution.length / 2) > 3 && W.long++ < 6) continue; // short puzzles fit a short wait
+        if (Math.ceil(pz.solution.length / 2) > 3 && W.long++ < 2) continue; // short puzzles fit a short wait
         W.q.push(pz); waitArrived();
       } else W.fails++;
     }
