@@ -161,7 +161,7 @@ async function fetchRecent(user, want, onStep) {
       if (g.rules !== 'chess' || !g.pgn) continue;
       (g.time_class === 'rapid' ? rapid : other).push(g);
     }
-    onStep && onStep(rapid.length);
+    onStep && onStep(rapid.length, rapid);
     if (rapid.length >= want) break;
     if (k + 3 >= 12 && rapid.length < 5 && other.length >= want) break; // a year with almost no rapid: this player does not play it
   }
@@ -198,24 +198,43 @@ function summarize(rec) {
 function refreshSummaries() {
   for (const rec of Object.values(S.games)) if (rec.ev && (!rec.sum || rec.sum.v !== C.VERSION) && rec.pgn) rec.sum = summarize(rec);
 }
-async function analyseList(list, onProg) {
-  const parsed = list.map(g => ({ raw: g, p: C.parseGame(g, S.user) })).filter(x => x.p && !S.games[x.p.id]);
-  const total = parsed.reduce((a, x) => a + x.p.fens.length, 0);
+// A list of games that can grow while older months still download, so the engines start on the first month.
+function gameFeed() {
+  const F = { items: [], done: false, err: null, w: [] };
+  F.ping = () => { const w = F.w; F.w = []; w.forEach(f => f()); };
+  F.push = gs => { if (gs.length) { F.items.push(...gs); F.ping(); } };
+  F.end = err => { F.done = true; F.err = err || null; F.ping(); };
+  F.wait = () => new Promise(r => F.w.push(r));
+  return F;
+}
+async function analyseList(src, onProg) {
+  const F = Array.isArray(src) ? gameFeed() : src;
+  if (Array.isArray(src)) { F.push(src); F.end(); }
+  const parsed = [], ids = new Set(); let seen = 0, total = 0;
+  const take = () => {
+    while (seen < F.items.length) {
+      const g = F.items[seen++]; const p = C.parseGame(g, S.user);
+      if (p && !S.games[p.id] && !ids.has(p.id)) { ids.add(p.id); parsed.push({ raw: g, p }); total += p.fens.length; }
+    }
+  };
+  take();
   let done = 0, next = 0, finished = 0; const t0 = performance.now();
   // games are independent: several engines (one per CPU core, max 4) analyse different games at once.
   // Same engine, same node budget per position, so the result is the same as one by one, only faster (up to 6 on strong computers).
   const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || 4;
-  const W = Math.max(1, Math.min(6, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : 6, parsed.length));
+  const W = Math.max(1, Math.min(6, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : 6, F.done ? parsed.length : 6));
   async function worker(id) {
     let eng = id === 0 ? getEngine() : new Engine();
     try { await eng.ready; } catch (e) { if (id > 0) return; eng = getEngine(); await eng.ready; }
-    while (next < parsed.length) {
+    for (;;) {
+      take();
+      if (next >= parsed.length) { if (F.done) break; await F.wait(); continue; }
       const gi = next++;
       const { raw, p } = parsed[gi];
       let mine = 0;
       const run = () => C.analyseGame(p, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, {
         nodes: NODES,
-        onPosition: () => { done++; mine++; if (done % 4 === 0) onProg(Math.min(finished, parsed.length - 1), parsed.length, done, total, (performance.now() - t0) / done); },
+        onPosition: () => { done++; mine++; if (done % 4 === 0) onProg(Math.min(finished, parsed.length - 1), parsed.length, done, total, (performance.now() - t0) / done, !F.done); },
       });
       let ev;
       // if the engine crashes mid-game, start a fresh one and redo this game once; never save fake evals
@@ -232,6 +251,7 @@ async function analyseList(list, onProg) {
   }
   await Promise.all(Array.from({ length: W }, (_, i) => worker(i)));
   save();
+  if (F.err) throw F.err;
   return parsed.length;
 }
 
@@ -401,18 +421,29 @@ function errText(e) {
 async function begin(user, opts) {
   S = load(user);
   if (window.RHA) window.RHA.setChess(user);
-  waitStart(user);
+  if (Object.keys(S.games).length < 50) waitStart(user); else WAIT = null; // a refresh of a few new games is quick: no puzzles
   loadingScreen();
   wasmBlob(); // start downloading the engine while the games download
   try {
-    const got = await fetchRecent(user, WANT, n => setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`)));
-    const list = got.list; S.allTc = got.all;
-    if (!list.length) throw new Error('nogames');
-    if (list[0] && list[0].pgn) {
-      const p = C.parseGame(list[0], user); // fix the exact spelling of the username
-      if (p) { const h = /\[White "([^"]+)"\]/.exec(list[0].pgn); const b = /\[Black "([^"]+)"\]/.exec(list[0].pgn); S.user = [h && h[1], b && b[1]].find(x => x && x.toLowerCase() === user.toLowerCase()) || user; }
-    }
-    await runAnalysis(list);
+    // The analysis starts on the newest month while older months still download.
+    // The newest rapid games are in the final list whatever comes later, so the result is the same.
+    const F = gameFeed(); let sent = 0;
+    const send = gs => {
+      if (!sent && gs[0] && gs[0].pgn) {
+        const p = C.parseGame(gs[0], user); // fix the exact spelling of the username
+        if (p) { const h = /\[White "([^"]+)"\]/.exec(gs[0].pgn); const b = /\[Black "([^"]+)"\]/.exec(gs[0].pgn); S.user = [h && h[1], b && b[1]].find(x => x && x.toLowerCase() === user.toLowerCase()) || user; }
+      }
+      sent += gs.length; F.push(gs);
+    };
+    fetchRecent(user, WANT, (n, rapid) => {
+      if (!sent) setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`));
+      send(rapid.slice(sent, WANT));
+    }).then(got => {
+      S.allTc = got.all;
+      send(got.list.slice(sent));
+      F.end(got.list.length ? null : new Error('nogames'));
+    }, e => F.end(e));
+    await runAnalysis(F);
   } catch (e) {
     const m = errText(e);
     WAIT = null;
@@ -460,15 +491,19 @@ async function beginPGN(text) {
 }
 
 async function runAnalysis(list, noHome) {
-  const fresh = list.filter(g => { const p = C.parseGame(g, S.user); return p && !S.games[p.id]; });
-  if (fresh.length) {
+  const feed = !Array.isArray(list);
+  const fresh = feed ? list : list.filter(g => { const p = C.parseGame(g, S.user); return p && !S.games[p.id]; });
+  if (feed || fresh.length) {
     setLoad(0.03, L('Запускаю Stockfish…', 'Starting Stockfish…'), L('Шахматный движок работает прямо в твоём браузере.', 'The chess engine runs right in your browser.'));
     S.pending = true;
-    await analyseList(fresh, (gi, gn, done, total, msPer) => {
-      const left = Math.max(0, Math.round(((total - done) * msPer) / 1000));
-      if (WAIT) { WAIT.left = left; WAIT.gi = gi + 1; WAIT.gn = gn; }
-      setLoad(0.03 + 0.97 * done / total, L(`Разбираю партию ${gi + 1} из ${gn}`, `Analysing game ${gi + 1} of ${gn}`),
-        left > 75 ? L(`Осталось около ${Math.round(left / 60)} мин.`, `About ${Math.round(left / 60)} min left`) : L(`Осталось около ${left} сек.`, `About ${left} s left`));
+    await analyseList(fresh, (gi, gn, done, total, msPer, more) => {
+      // while older months still download, the total is not known yet: no time estimate
+      const left = more ? null : Math.max(0, Math.round(((total - done) * msPer) / 1000));
+      if (WAIT) { WAIT.left = left; WAIT.gi = gi + 1; WAIT.gn = more ? 0 : gn; WAIT.more = more; }
+      setLoad(more ? Math.min(0.1, 0.03 + 0.001 * done / 10) : 0.03 + 0.97 * done / total,
+        more ? L(`Разбираю партию ${gi + 1}`, `Analysing game ${gi + 1}`) : L(`Разбираю партию ${gi + 1} из ${gn}`, `Analysing game ${gi + 1} of ${gn}`),
+        more ? L('Пока скачиваю старые партии.', 'Still downloading older games.')
+          : left > 75 ? L(`Осталось около ${Math.round(left / 60)} мин.`, `About ${Math.round(left / 60)} min left`) : L(`Осталось около ${left} сек.`, `About ${left} s left`));
     });
   }
   delete S.pending;
@@ -1680,7 +1715,7 @@ function waitBarHTML() {
   const more = W.solved ? L('ещё ', '') : '';
   const head = n == null ? L('Реши задачи, пока я разбираю твои партии', 'Solve puzzles while I analyse your games')
     : L(`Реши ${more}${n} ${C.plural(n, 'задачу', 'задачи', 'задач')}, пока я разбираю твои партии`, `Solve ${W.solved ? n + ' more' : n} ${n === 1 ? 'puzzle' : 'puzzles'} while I analyse your games`);
-  const sub = W.gn ? L(`Партия ${W.gi} из ${W.gn}`, `Game ${W.gi} of ${W.gn}`) : L('Скачиваю партии…', 'Downloading games…');
+  const sub = W.gn ? L(`Партия ${W.gi} из ${W.gn}`, `Game ${W.gi} of ${W.gn}`) : W.gi ? L(`Партия ${W.gi} · ещё скачиваю старые`, `Game ${W.gi} · still downloading older ones`) : L('Скачиваю партии…', 'Downloading games…');
   const tm = W.left == null ? '' : ' · ' + (W.left > 75 ? L(`~${Math.round(W.left / 60)} мин`, `~${Math.round(W.left / 60)} min`) : L(`~${W.left} сек`, `~${W.left} s`));
   const sv = W.solved ? ' · ' + L(`решено ${W.solved}`, `${W.solved} solved`) : '';
   return `<b class="wh">🧩 ${head}</b><span class="wtrack"><span class="wfill" style="width:${Math.round(W.p * 100)}%"></span></span><small class="ws">${sub}${tm}${sv}</small>`;
