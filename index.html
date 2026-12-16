@@ -13,7 +13,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2218%22 fill=%22%232f8f6b%22/%3E%3Cpath d=%22M22 50h22l-3-8c5-3 7-8 5-14-2-7-9-11-16-10l-2-4-3 6c-4 3-6 8-5 12l8-2-6 10z%22 fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=49"><link rel="stylesheet" href="account.css?v=49">
+<link rel="stylesheet" href="explore.css?v=50"><link rel="stylesheet" href="account.css?v=50">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -534,16 +534,52 @@ a,.link,.rh-link{color:var(--ink)}
  body.focus .seenav .navb{min-width:52px;padding:0 10px}
  body.focus .seenav #nx{font-size:15px;padding:8px 10px}
 }
+/* v50: opening course page (Chessable-like) + phone layout of the free board and the course run */
+.course .chead{display:flex;gap:14px;align-items:center;margin:2px 0 10px}
+.course .cbd{flex:none;width:118px}
+.course .cbd .board{border-radius:8px}
+.course .chead h2{margin:2px 0 4px}
+.course .chead .kicker{margin:0}
+.cprog{display:flex;align-items:center;gap:10px;margin:4px 0 4px;font-weight:700;font-size:14px}
+.cprog .wtrack{flex:1;margin:0}
+.course .btn.big{margin:8px 0 4px}
+.course .row{flex-wrap:wrap;margin-top:4px}
+.course .row .btn{flex:1 1 auto}
+.orow.rline{grid-template-columns:minmax(0,1fr) auto}
+.orow .go{flex:none;font-weight:800;font-size:14px;color:var(--g);white-space:nowrap}
+.lesson-head .ltitle{flex:1;min-width:0;align-self:center;text-align:right;font-size:13px;font-weight:700;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lesson-head .btn.small{margin-top:0}
+.lesson-head .swc{margin-left:auto;cursor:pointer;border:0;font:inherit;font-weight:800}
+.mvlist{position:relative}
+.row:empty{display:none}
+#oload+.wtrack{max-width:420px}
+@media (max-width:700px){
+ body.focus .lesson .mvlist{white-space:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;margin:0 0 4px;font-size:14px;min-height:24px}
+ body.focus .lesson .mvlist::-webkit-scrollbar{display:none}
+ body.focus .lesson .oh{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ body.focus .lesson .tabs{margin:2px 0 4px;padding:3px}
+ body.focus .lesson .tabs .tab{min-height:32px;padding:5px 6px;font-size:14px}
+ body.focus .lesson .lesson-head .btn{min-height:36px;padding:4px 12px;font-size:14px}
+ body.focus .lesson .lesson-head .swc{font-size:13px;padding:5px 10px}
+ body.focus .lesson:has(.tabs){--bs:min(100vw,max(240px,calc(100vh - 300px)));--bs:min(100vw,max(240px,calc(100dvh - 300px)))}
+ body.focus .lesson:has(#crow){--bs:min(100vw,max(240px,calc(100vh - 252px)));--bs:min(100vw,max(240px,calc(100dvh - 252px)))}
+ body.focus .lesson .side .chips{margin:6px 0 2px;gap:6px}
+ body.focus .lesson .side .chip2{padding:5px 10px;font-size:15px}
+ body.focus .lesson .side .row .btn{flex:1 1 0;min-width:0;padding:8px 6px;font-size:15px}
+ body.focus #app>section:first-child>.lesson-head{padding-right:0}
+ .course .cbd{width:96px}
+ .course .chead h2{font-size:1.15rem}
+}
 </style>
 </head>
 <body>
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=49"></script>
-<script src="explore.js?v=49"></script>
-<script src="firebase-config.js?v=49"></script>
-<script src="account.js?v=49"></script>
-<script src="app.js?v=49"></script>
+<script src="core.js?v=50"></script>
+<script src="explore.js?v=50"></script>
+<script src="firebase-config.js?v=50"></script>
+<script src="account.js?v=50"></script>
+<script src="app.js?v=50"></script>
 </body>
 </html>
