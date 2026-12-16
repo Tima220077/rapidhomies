@@ -2685,15 +2685,15 @@ function whyMove(fen, u, prevU) {
       while (f >= 0 && f < 8 && r >= 1 && r <= 8) {
         const s = FILES[f] + r, p = A.get(s);
         if (p) {
-          if (!x) { if (p.color !== op || p.type === 'k') break; x = [s, p]; }
-          else { if (p.color === op && (p.type === 'k' || PV[p.type] > PV[x[1].type])) more.unshift(L(`Связывает ${ac(x[1].type)} ${x[0]}: за ним ${nm(p.type)}.`, `Pins the ${nm(x[1].type)} on ${x[0]} to the ${nm(p.type)}.`)); break; }
+          if (!x) { if (p.color !== op || p.type === 'k' || p.type === 'p') break; x = [s, p]; }
+          else { if (p.color === op && (p.type === 'k' || PV[p.type] > PV[x[1].type])) more.unshift(L(`Связывает ${ac(x[1].type)} ${x[0]}: за ${x[1].type === 'r' ? 'ней' : 'ним'} ${nm(p.type)}.`, `Pins the ${nm(x[1].type)} on ${x[0]} to the ${nm(p.type)}.`)); break; }
         }
         f += df; r += dr;
       }
     }
   }
   // a new attack on something bigger, or on something nobody defends
-  const tg = all((p, s) => p.color === op && p.type !== 'k' && s !== to && hits(s) && !B.attackers(s, me).includes(mv.from) && (PV[p.type] > PV[pc] || !A.attackers(s, op).length)).sort((a, b) => PV[b[1].type] - PV[a[1].type]);
+  const tg = all((p, s) => p.color === op && p.type !== 'k' && s !== to && hits(s) && !B.attackers(s, me).includes(mv.from) && (PV[p.type] > PV[pc] || !A.attackers(s, op).length || (pc === 'p' && p.type === 'p'))).sort((a, b) => PV[b[1].type] - PV[a[1].type]);
   if (tg.length) more.push(L(`Нападает на ${ac(tg[0][1].type)} ${tg[0][0]}.`, `Attacks the ${nm(tg[0][1].type)} on ${tg[0][0]}.`));
   // or presses a piece that holds another one: the knight that defends the pawn
   if (!tg.length) {
@@ -2720,11 +2720,16 @@ function whyMove(fen, u, prevU) {
     if (opened) more.push(L(`Открывает дорогу: ${nm(opened[1])} ${opened[0]}.`, `Opens the ${nm(opened[1])} on ${opened[0]}.`));
     const f = to.charCodeAt(0) - 97, r = +to[1] + (me === 'w' ? 1 : -1);
     const cs = [f - 1, f + 1].filter(x => x >= 2 && x <= 5 && r >= 3 && r <= 6).map(x => FILES[x] + r);
-    if (cs.length) more.push(L(`Пешка ${to} бьёт ${cs.join(' и ')}.`, `The pawn on ${to} covers ${cs.join(' and ')}.`));
+    const own = cs.filter(x => { const q = A.get(x); return q && q.color === me && q.type !== 'k'; }), free = cs.filter(x => !own.includes(x) && !(tg.length && tg[0][0] === x));
+    if (own.length) more.push(L(`Пешка ${to} защищает ${own.map(x => ac(A.get(x).type) + ' ' + x).join(' и ')}.`, `The pawn on ${to} defends ${own.map(x => 'the ' + nm(A.get(x).type) + ' on ' + x).join(' and ')}.`));
+    else if (free.length) more.push(L(`Пешка ${to} держит ${free.join(' и ')}.`, `The pawn on ${to} covers ${free.join(' and ')}.`));
   }
   if ((pc === 'n' || pc === 'b') && /[18]/.test(mv.from[1])) {
-    const cs = ['e5', 'd5', 'e4', 'd4', 'c5', 'f5', 'c4', 'f4'].filter(s => s !== to && hits(s) && !(tg.length && tg[0][0] === s)).slice(0, 2);
-    if (cs.length) more.push(L(`${cap1(nm(pc))} с ${to} бьёт ${cs.join(' и ')}.`, `The ${nm(pc)} on ${to} covers ${cs.join(' and ')}.`));
+    const cs = ['e5', 'd5', 'e4', 'd4', 'c5', 'f5', 'c4', 'f4'].filter(s => s !== to && hits(s) && !(tg.length && tg[0][0] === s) && !(df.length && df[0][0] === s)).slice(0, 2);
+    const en = cs.filter(x => { const q = A.get(x); return q && q.color === op; }), mn = cs.filter(x => { const q = A.get(x); return q && q.color === me; });
+    if (en.length) more.push(L(`${cap1(nm(pc))} с ${to} давит на ${en.map(x => ac(A.get(x).type) + ' ' + x).join(' и ')}.`, `The ${nm(pc)} on ${to} presses ${en.map(x => 'the ' + nm(A.get(x).type) + ' on ' + x).join(' and ')}.`));
+    else if (mn.length) more.push(L(`${cap1(nm(pc))} с ${to} защищает ${mn.map(x => ac(A.get(x).type) + ' ' + x).join(' и ')}.`, `The ${nm(pc)} on ${to} defends ${mn.map(x => 'the ' + nm(A.get(x).type) + ' on ' + x).join(' and ')}.`));
+    else if (cs.length) more.push(L(`${cap1(nm(pc))} с ${to} держит ${cs.join(' и ')}.`, `The ${nm(pc)} on ${to} covers ${cs.join(' and ')}.`));
   }
   if ((pc === 'r' || pc === 'q') && !mv.captured && mv.from[0] !== to[0]) {
     let mine = 0, his = 0; for (let k = 1; k <= 8; k++) { const p = A.get(to[0] + k); if (p && p.type === 'p') p.color === me ? mine++ : his++; }
@@ -2884,6 +2889,7 @@ function repHome(ck) {
   const myMoves = new Set(); for (const l of lines) for (const x of cardsOf(c.color, l.moves)) myMoves.add(x.k);
   const next = Math.min(...sts.map(s => s.next));
   const endTxt = l => l.end === 'eng' ? L('+ Stockfish', '+ Stockfish') : l.end === 'cap' ? '' : L('конец книги', 'end of book');
+  const order = lines.map((l, i) => i).sort((a, b) => lines[b].p - lines[a].p);
   const stTxt = s => s.nw ? `<span class="tag new">${L('новая', 'new')}</span>` : s.due ? `<span class="tag due">${L('пора повторить', 'due')}</span>` : `<span class="tag ok">${L(`уровень ${s.lv}`, `level ${s.lv}`)}</span>`;
   shell(`${navHTML('open')}
   <section class="band"><div class="card focus">
@@ -2899,13 +2905,12 @@ function repHome(ck) {
     ${!nDue && !nNew ? `<p class="muted small">${L(`Всё выучено. Следующий повтор ${isFinite(next) ? inWhen(next) : ''}.`, `All learned. Next review ${isFinite(next) ? inWhen(next) : ''}.`)}</p>` : ''}
   </div></section>
   <section class="band"><h2 class="h">${L('Линии', 'Lines')}</h2><div class="olist">
-    ${lines.map((l, i) => `<button class="orow rline" data-li="${i}"><span class="oname"><b>${esc(sanLine(l.moves, c.start.length) || sanLine(l.moves, 0))}</b><small>${stTxt(sts[i])} · ${L(`до ${Math.ceil(l.moves.length / 2)}-го хода`, `to move ${Math.ceil(l.moves.length / 2)}`)} · ${Math.round(l.p * 100)}% ${L('партий', 'of games')}${endTxt(l) ? ' · ' + endTxt(l) : ''}</small></span></button>`).join('')}
+    ${order.map(i => [lines[i], i]).map(([l, i]) => `<button class="orow rline" data-li="${i}"><span class="oname"><b>${esc(sanLine(l.moves, c.start.length) || sanLine(l.moves, 0))}</b><small>${stTxt(sts[i])} · ${L(`до ${Math.ceil(l.moves.length / 2)}-го хода`, `to move ${Math.ceil(l.moves.length / 2)}`)} · ${Math.round(l.p * 100)}% ${L('партий', 'of games')}${endTxt(l) ? ' · ' + endTxt(l) : ''}</small></span></button>`).join('')}
   </div>
   <p class="muted small">${L('Ответы соперника — те, что встречаются хотя бы в 12% партий книги. % у линии — как часто до неё доходят.', 'Replies shown: those in at least 12% of book games. % on a line: how often games reach it.')}</p>
   <button class="btn ghost small" id="rdel">${REPDEL === ck ? L('Точно убрать? Нажми ещё раз', 'Sure? Press again') : L('Убрать курс', 'Remove course')}</button></section>`, () => repHome(ck));
   navWire();
   $('#rback').onclick = () => openingsHome();
-  const order = lines.map((l, i) => i).sort((a, b) => lines[b].p - lines[a].p);
   if ($('#rnew')) $('#rnew').onclick = () => { const i = order.find(j => sts[j].nw); repRun(ck, [i], 'learn'); };
   if ($('#rrev')) $('#rrev').onclick = () => repRun(ck, order.filter(j => sts[j].due), 'review');
   if ($('#rmix')) $('#rmix').onclick = () => repRun(ck, null, 'mix');
@@ -2997,12 +3002,12 @@ function repRun(ck, queue, mode, all) {
       await sleep(opp ? (st.stage === 1 ? 600 : 300) : 160); if (!alive(tok)) return;
       await slideMove(u, $('#bd'), opp ? 300 : 160); if (!alive(tok)) return;
       const i0 = st.i; apply(u); st.busy = false; paint(null, u);
-      if (opp) { const w = whyAt(i0), s = shareTxt(i0); say(`${L('Соперник', 'Opponent')}: <b>${esc(SN(sanAt(i0)))}</b>${s ? ` <small class="muted">· ${s}</small>` : ''}${w ? `<br>${esc(w)}` : ''}`); }
+      if (opp) { const w = whyAt(i0), s = shareTxt(i0); st.oppMsg = `<small class="muted">${L('Соперник', 'Opponent')}: <b>${esc(SN(sanAt(i0)))}</b>${s ? ` · ${s}` : ''}${w ? `. ${esc(w)}` : ''}</small>`; say(st.oppMsg); }
       return step();
     }
     st.miss = 0;
     const san = SN(sanAt(st.i)), w = whyAt(st.i), s = shareTxt(st.i);
-    if (st.stage === 1) { paint([{ uci: u, c: 'best' }], st.i ? st.line.moves[st.i - 1] : null); say(`${L('Твой ход', 'Your move')}: <b>${esc(san)}</b>${s ? ` <small class="muted">· ${s}</small>` : ''}${w ? `<br>${esc(w)}` : ''}`); row(''); }
+    if (st.stage === 1) { paint([{ uci: u, c: 'best' }], st.i ? st.line.moves[st.i - 1] : null); say(`${st.i && !mine(st.i - 1) && st.oppMsg ? st.oppMsg + '<br>' : ''}${L('Твой ход', 'Your move')}: <b>${esc(san)}</b>${s ? ` <small class="muted">· ${s}</small>` : ''}${w ? `<br>${esc(w)}` : ''}`); row(''); }
     else {
       const prev = $('#msg') && $('#msg').innerHTML;
       paint(null, st.i ? st.line.moves[st.i - 1] : null);
