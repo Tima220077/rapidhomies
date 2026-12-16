@@ -572,6 +572,11 @@ a,.link,.rh-link{color:var(--ink)}
  .course .cbd{width:96px}
  .course .chead h2{font-size:1.15rem}
 }
+/* v50 desktop: opening lessons get a big board, like Lichess / Chess.com */
+@media (min-width:901px){
+#app:has(.lesson #crow),#app:has(.lesson .tabs){max-width:1120px}
+.lesson:has(#crow) .play,.lesson:has(.tabs) .play{grid-template-columns:minmax(0,min(620px,calc(100vh - 200px))) minmax(300px,1fr);gap:24px}
+}
 </style>
 </head>
 <body>
