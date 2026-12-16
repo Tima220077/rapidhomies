@@ -1,5 +1,8 @@
 /* rapidhomies service worker: makes the site installable, opens fast offline-tolerant, shows reminders. */
-const CACHE = 'rh-v48';
+const CACHE = 'rh-v49';
+// The engine (7 MB) lives in its own cache that a new version of the site does not wipe:
+// it used to be downloaded again after every update, and puzzles waited for it.
+const ENGINE_CACHE = 'rhe-sf18';
 const SHELL = ['/', '/index.html', '/chess.js', '/pieces.css', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 // Reminders. The server sends data-only Web Push messages (through Firebase Cloud Messaging) and this
@@ -56,6 +59,16 @@ self.addEventListener('fetch', e => {
     const home = url.pathname === '/' || url.pathname === '/index.html';
     e.respondWith(fetch(req).then(r => { if (home && r.ok) { const cp = r.clone(); caches.open(CACHE).then(c => c.put('/', cp)); } return r; })
       .catch(() => caches.match(home ? '/' : req).then(r => r || caches.match('/'))));
+    return;
+  }
+  if (url.pathname.startsWith('/engine/')) {
+    e.respondWith(caches.open(ENGINE_CACHE).then(async c => {
+      const hit = await c.match(url.pathname);
+      if (hit) return hit;
+      const r = await fetch(req);
+      if (r.ok && r.status === 200) c.put(url.pathname, r.clone());
+      return r;
+    }));
     return;
   }
   // files: served from the cache at once and refreshed in the background

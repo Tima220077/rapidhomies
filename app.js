@@ -67,7 +67,9 @@ let wasmP = null;
 function wasmBlob() {
   if (!wasmP) wasmP = (async () => {
     try {
-      const r = await fetch('engine/stockfish-18-lite-single.wasm');
+      // a stalled mobile download must not hold the engine forever: give up after 20 s, the worker then loads it itself
+      const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 20000);
+      const r = await fetch('engine/stockfish-18-lite-single.wasm', { signal: ac.signal }).finally(() => clearTimeout(t));
       if (r.ok) return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' }));
     } catch (e) { /* fall back to the worker loading it itself */ }
     wasmP = null; return null;
@@ -76,26 +78,33 @@ function wasmBlob() {
 }
 class Engine {
   constructor() {
-    this.cb = null; this.lines = {}; this.chain = Promise.resolve();
+    this.cb = null; this.lines = {};
+    // one deadline for the whole start (download + compile): it used to start only after the download,
+    // so a stalled download left "Checking the position…" on screen for good
+    const ok = new Promise((res, rej) => { this._ok = res; this._rej = rej; }); ok.catch(() => {});
+    this.boot = setTimeout(() => { if (this._ok) this.fail(); }, 45000);
     this.ready = (async () => {
       // Download the engine on the main thread and hand it to the worker as a blob:
       // some in-app browsers block network requests made from inside workers.
       // One download serves every engine (they used to fetch the same 7 MB file each).
       const blob = await wasmBlob();
+      if (this.dead) throw new Error('engine-timeout');
       this.w = new Worker('engine/stockfish-18-lite-single.js' + (blob ? '#' + encodeURIComponent(blob) : ''));
       this.w.onmessage = e => this.on(String(e.data));
       this.w.onerror = () => this.fail();
-      const ok = new Promise((res, rej) => { this._ok = res; this._rej = rej; setTimeout(() => { if (this._ok) { this.fail(); rej(new Error('engine-timeout')); } }, 45000); });
       this.send('uci'); this.send('setoption name Hash value 32'); this.send('isready');
       return ok;
     })();
+    this.ready.then(() => clearTimeout(this.boot), () => clearTimeout(this.boot));
+    // searches wait for the engine to be up (a search sent before that went to a worker that did not exist yet)
+    this.chain = this.ready.catch(() => {});
   }
-  send(c) { this.w.postMessage(c); }
+  send(c) { if (this.w) this.w.postMessage(c); }
   // the worker crashed or a search never finished: answer the waiting search and start fresh next time
   fail() {
-    clearTimeout(this.dog);
+    clearTimeout(this.dog); clearTimeout(this.boot);
     const cb = this.cb; this.cb = null;
-    try { this.w.terminate(); } catch (e) {}
+    try { if (this.w) this.w.terminate(); } catch (e) {}
     if (engine === this) engine = null;
     this.dead = true;
     if (this._ok && this._rej) { this._ok = null; this._rej(new Error('engine-crash')); }
@@ -127,15 +136,18 @@ class Engine {
       if (o && o.newgame) { this.send('ucinewgame'); }
       this.send('setoption name MultiPV value ' + ((o && o.multipv) || 1));
       this.send('position fen ' + fen);
-      this.send('go nodes ' + ((o && o.nodes) || NODES));
+      // o.ms: a time cap for searches a person waits on (Stockfish stops at whichever limit comes first)
+      this.send('go nodes ' + ((o && o.nodes) || NODES) + (o && o.ms ? ' movetime ' + o.ms : ''));
     });
     const p = this.chain.then(run);
     this.chain = p.catch(() => {});
     return p;
   }
 }
-let engine = null;
+let engine = null; // the engine for screens a person waits on; the bulk analysis never uses it
 function getEngine() { if (!engine) engine = new Engine(); return engine; }
+// resolve with `p`, or with `dflt` after `ms`: a screen never waits longer than that for the engine
+function within(p, ms, dflt) { return Promise.race([p, new Promise(r => setTimeout(() => r(dflt), ms))]); }
 
 // ---------------- Chess.com import ----------------
 async function getJSON(url, tries) {
@@ -232,8 +244,10 @@ async function analyseList(src, onProg) {
   const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || (touch ? 4 : 8);
   const W = Math.max(1, Math.min(cap, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : cap, F.done ? parsed.length : cap));
   async function worker(id) {
-    let eng = id === 0 ? getEngine() : new Engine();
-    try { await eng.ready; } catch (e) { if (id > 0) return; eng = getEngine(); await eng.ready; }
+    // every analysis worker has its own engine: worker 0 used to share the puzzle engine, so a puzzle's
+    // check waited in line behind the bulk analysis (and fought it for the CPU)
+    let eng = new Engine();
+    try { await eng.ready; } catch (e) { if (id > 0) return; eng = new Engine(); await eng.ready; }
     for (;;) {
       take();
       if (next >= parsed.length) { if (F.done) break; await F.wait(); continue; }
@@ -247,7 +261,7 @@ async function analyseList(src, onProg) {
       let ev;
       // if the engine crashes mid-game, start a fresh one and redo this game once; never save fake evals
       try { ev = await run(); }
-      catch (err) { save(); done -= mine; mine = 0; eng = id === 0 ? getEngine() : new Engine(); await eng.ready; ev = await run(); }
+      catch (err) { save(); done -= mine; mine = 0; eng = new Engine(); await eng.ready; ev = await run(); }
       // deeper re-check of the moves flagged as mistakes (keeps the fast evals if the engine fails here)
       try { ev = await C.verifyGame(p, ev, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, { nodes: 120000 }); } catch (err) {}
       const slim = ev.map(s => ({ c: s.c, m: s.m, b: s.b, p: (s.p || []).slice(0, 8) }));
@@ -255,7 +269,7 @@ async function analyseList(src, onProg) {
       finished++;
       if (finished % 3 === 0) save();
     }
-    if (id > 0) try { eng.w.terminate(); } catch (e) {}
+    try { eng.w.terminate(); } catch (e) {}
   }
   await Promise.all(Array.from({ length: W }, (_, i) => worker(i)));
   save();
@@ -544,6 +558,7 @@ function home(note) {
   if (!note && S.pending) note = L('Разбор прервался. Нажми «Обновить партии» в «Ещё».', 'Analysis was interrupted. Press Refresh games under More.');
   refreshSummaries();
   const sums = summaries();
+  if (sums.length) setTimeout(() => getEngine(), 1500); // the next screen is training: have the engine up by then
   const dna = C.buildDNA(sums);
   const top = dna.ranked[0];
   const evs = allEvents();
@@ -1390,16 +1405,23 @@ async function runPuzzle(P) {
   draw();
   // always talk to the live engine (a crashed one is replaced by getEngine)
   const eng = { get ready() { return getEngine().ready; }, analyse: (f, o) => getEngine().analyse(f, o) };
+  // Limits for what a person waits on. A puzzle with a known solution never waits for the engine at all;
+  // otherwise a search stops after `ms`, and if the engine is still starting or busy, the screen goes on without it.
+  const QUICK = { ready: 3000, step0: 1200, reply: 700, check: 900, finish: 1200, slack: 1500 };
+  const quickAnalyse = (f, o, ms) => within(eng.analyse(f, Object.assign({ token, ms }, o)), ms + QUICK.slack, { lines: [], late: true });
+  let engUp = false; // a wrong move is explained with the engine only once it is up; nobody waits for it to start
+  if (!P.noEngine) getEngine().ready.then(() => { engUp = true; }, () => {}); // warm up in the background
 
   async function startStep() {
     st.busy = true; buttons(false); st.tries = 0; st.hintStage = 0; st.hintHl = null;
     try {
-      if (!P.noEngine) await eng.ready;
       const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
+      // the stored solution answers at once (this used to wait for the whole engine to download and start)
       if (P.solution) { st.best = P.solution[st.step * 2]; }
       else if (st.step > 0 && onPv) { st.best = st.pv[st.played.length]; }
       else {
-        const r = await eng.analyse(st.fen, { nodes: 200000, multipv: st.step === 0 ? 2 : 1, token, newgame: st.step === 0 });
+        const up = P.noEngine ? false : await within(eng.ready.then(() => true, () => false), QUICK.ready, false);
+        const r = up ? await quickAnalyse(st.fen, { nodes: 200000, multipv: st.step === 0 ? 2 : 1, newgame: st.step === 0 }, st.step === 0 ? QUICK.step0 : QUICK.reply) : { lines: [] };
         const L0 = r.lines[0];
         if (st.step === 0) st.lines0 = r.lines;
         st.best = (L0 && L0.pv[0]) || (st.step === 0 ? P.fallbackBest : null);
@@ -1419,7 +1441,7 @@ async function runPuzzle(P) {
     const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
     if (P.solution) rep = P.solution[st.step * 2 - 1];
     else if (onPv) rep = st.pv[st.played.length];
-    else { try { const r = await eng.analyse(st.fen, { nodes: 120000, multipv: 1, token }); rep = r.lines[0] && r.lines[0].pv[0]; } catch (err) {} }
+    else { try { const r = await quickAnalyse(st.fen, { nodes: 120000, multipv: 1 }, QUICK.reply); rep = r.lines[0] && r.lines[0].pv[0]; } catch (err) {} }
     if (!rep || !alive()) return false;
     await sleep(250);
     if (!alive()) return false;
@@ -1489,9 +1511,9 @@ async function runPuzzle(P) {
     if (!good) {
       const ch = new Chess(st.fen); ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' });
       if (ch.isCheckmate()) good = true;
-      else if (!P.noEngine && (P.solution || st.bestWp != null)) {
+      else if (!P.noEngine && engUp && (P.solution || st.bestWp != null)) {
         st.busy = true; say(L('Проверяю ход…', 'Checking your move…'));
-        try { const r = await eng.analyse(ch.fen(), { nodes: 120000, multipv: 1, token }); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && wp >= st.bestWp - 4;
+        try { const r = await quickAnalyse(ch.fen(), { nodes: 120000, multipv: 1 }, QUICK.check); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && wp >= st.bestWp - 4;
           if (!good && r.lines[0] && r.lines[0].pv[0]) { const rs = C.uciToSan(ch.fen(), r.lines[0].pv[0]); if (rs) refute = rs; refPv = r.lines[0].pv.slice(0, 12); refMate = r.lines[0].mate; refS = whiteScore(ch.fen(), r.lines[0]); } } catch (err) {}
         st.busy = false;
         if (!alive()) return;
@@ -1647,11 +1669,11 @@ async function runPuzzle(P) {
   async function finish() {
     st.done = true; buttons(false); stepbar();
     if ($('#hint')) $('#hint').parentElement.style.display = 'none'; // nothing left to hint: give the space to the explanation
-    if (!st.lines0 && !P.noEngine) { try { const r = await eng.analyse(P.fen, { nodes: 200000, multipv: 2, token }); st.lines0 = r.lines; } catch (err) {} }
+    if (!st.lines0 && !P.noEngine) { try { const r = await quickAnalyse(P.fen, { nodes: 200000, multipv: 2 }, QUICK.finish); if (r.lines.length) st.lines0 = r.lines; } catch (err) {} }
     if (!alive()) return;
     const first = st.firstOk && !st.hint;
     const note = P.onDone(st.firstOk, first);
-    const lines = st.lines0 || (P.noEngine && P.solution ? [{ cp: null, mate: P.mateIn || null, pv: P.solution }] : P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
+    const lines = st.lines0 || (P.solution ? [{ cp: null, mate: P.mateIn || null, pv: P.solution }] : P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
     const bestSan = lines && lines[0] ? C.uciToSan(P.fen, lines[0].pv[0]) : '';
     const why = st.lines0 ? C.whyBest(P.fen, st.lines0, P.whyCtx || {}) : [];
     const pi = lines && lines[0] ? C.puzzleInfo(P.fen, lines[0].pv, lines[0].mate, P.whyCtx && P.whyCtx.prevFen, P.prev) : null;
