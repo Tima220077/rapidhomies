@@ -376,11 +376,11 @@ function startScreen(err) {
     </form>
     ${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
     <p class="sub">${L('Или', 'Or')} <label class="link" for="pgn">${L('загрузи файл PGN', 'upload a PGN file')}</label>. <input type="file" id="pgn" accept=".pgn,text/plain" hidden></p>
-    <ol class="how3">
-      <li><b>01</b><span>${L(`Stockfish разбирает ${WANT} последних партий`, `Stockfish checks your last ${WANT} games`)}</span></li>
-      <li><b>02</b><span>${L('Делю ошибки на зевки и ошибки расчёта', 'I split mistakes into blunders and calculation errors')}</span></li>
-      <li><b>03</b><span>${L('План на каждый день', 'A plan for every day')}</span></li>
-    </ol>
+    <table class="vs"><thead><tr><th></th><th>Chess.com Game Review</th><th>rapidhomies</th></tr></thead><tbody>
+      <tr><th>${L('Партии', 'Games')}</th><td>${L('по одной; бесплатно — 1 в день', 'one at a time; free: 1 a day')}</td><td>${L(`${WANT} сразу, бесплатно`, `${WANT} at once, free`)}</td></tr>
+      <tr><th>${L('Ошибки', 'Mistakes')}</th><td>${L('этой партии', 'in that game')}</td><td>${L('которые повторяются', 'the ones you repeat')}</td></tr>
+      <tr><th>${L('Тренировка', 'Training')}</th><td>${L('перехаживаешь ход в этой партии', 'retry a move in that game')}</td><td>${L('твои позиции возвращаются через 1, 3, 7, 21 день', 'your positions come back after 1, 3, 7, 21 days')}</td></tr>
+    </tbody></table>
     <details class="why"><summary>${L('Почему это работает', 'Why this works')}</summary><ul>
       ${L(`<li><b>Сам ищешь ход, а не смотришь разбор.</b> Попытка вспомнить и найти ответ запоминается лучше, чем перечитывание (Roediger и Karpicke, 2006). Даже неудачная попытка перед ответом помогает (Kornell и соавт., 2009).</li>
       <li><b>Повтор через паузу.</b> Позиция возвращается через 1, 3, 7 и 21 день: распределённая практика надёжнее, чем всё за один раз (Cepeda и соавт., 2006).</li>
