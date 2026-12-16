@@ -1242,6 +1242,6 @@
   function plural(n, one, few, many) { if (LANG === 'en') return n === 1 ? one : many; const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 10 || b >= 20) ? few : many; }
 
   const api = { VERSION, verifyGame, words, lineWords, story, buildWhy, explainWhy, WHY_KEYS, POP_LIFT, unseenOf, CATS, setLang, whyBest, lineUntilLastWin, puzzleInfo, motifName, tr: (a, b) => tr(a, b), parseGame, splitPgn, analyseGame, classifyGame, buildDNA, compare, explain,
-                wilson, wpFor, wpWhite, uciToSan, enPrise, playLine, plural, NAME_ACC, NAME_NOM };
+                wilson, wpFor, wpWhite, uciToSan, enPrise, playLine, plural, NAME_ACC, NAME_NOM, causeText };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Coach = api;
 })(typeof window !== 'undefined' ? window : globalThis);
