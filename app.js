@@ -2986,7 +2986,12 @@ function repRun(ck, queue, mode, all) {
   const st = { q: mode === 'mix' ? [pickMix()] : queue.slice(), qi: 0, stage: mode === 'learn' ? 1 : 2, li: null, line: null, i: 0, fen: null, sel: null, busy: false, tok: {}, miss: 0, errs: 0, bad: new Set(), done: 0, wrongs: 0, redo: new Set(), from: 0, quiz: null, graded: new Set() };
   const mine = i => (i % 2 === 0) === (color === 'w');
   const say = (h, cl) => { const m = $('#msg'); if (m) { m.innerHTML = h; m.className = 'msg ' + (cl || ''); } };
-  const row = h => { const r = $('#crow'); if (r) r.innerHTML = h; };
+  const row = h => { const r = $('#crow'); if (!r) return; r.innerHTML = h; requestAnimationFrame(() => {
+    // phone: the buttons sit in a fixed bar; leave room under the text and scroll it above the bar
+    const m = $('#msg'), ls = r.closest('.lesson'); if (!m || !ls || getComputedStyle(r).position !== 'fixed') return;
+    ls.style.paddingBottom = h ? (r.offsetHeight + 24) + 'px' : '';
+    const d = m.getBoundingClientRect().bottom - r.getBoundingClientRect().top + 8; if (h && d > 0) window.scrollBy({ top: d, behavior: 'smooth' });
+  }); };
   const fenAt = i => { const ch = new Chess(); for (let k = 0; k < i; k++) mkU(ch, st.line.moves[k]); return ch.fen(); };
   const sanAt = i => { const ch = new Chess(fenAt(i)); return mkU(ch, st.line.moves[i]).san; };
   const keyAt = i => cardKey(color, fenAt(i), st.line.moves[i]);
@@ -3119,7 +3124,7 @@ function repRun(ck, queue, mode, all) {
   function lineDone() {
     st.tok = {};
     const nMine = cardsOf(color, st.line.moves).filter(x => x.i >= st.from).length;
-    const contBtn = st.line.end !== 'over' ? `<button class="btn ghost" id="ccont">${L('Продолжить линию ▶', 'Continue the line ▶')}</button>` : '';
+    const contBtn = st.line.end !== 'over' ? `<button class="btn ghost" id="ccont">${L('Дальше по линии ▶', 'Extend the line ▶')}</button>` : '';
     const endNote = st.line.end === 'eng' ? L('Дальше книги ходы Stockfish.', 'Past the book: Stockfish moves.') : st.line.end === 'theory' ? L(`Книга закончилась на ${Math.ceil(st.line.moves.length / 2)}-м ходу.`, `The book ends at move ${Math.ceil(st.line.moves.length / 2)}.`) : '';
     if (mode === 'learn' && st.stage === 1) {
       say(L(`<b>Линия пройдена: ${nMine} ${C.plural(nMine, 'твой ход', 'твоих хода', 'твоих ходов')}.</b> ${endNote}<br>Теперь то же самое по памяти.`, `<b>Line done: ${nMine} moves of yours.</b> ${endNote}<br>Now the same from memory.`), 'ok');
