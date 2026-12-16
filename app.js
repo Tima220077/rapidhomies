@@ -207,42 +207,6 @@ function gameFeed() {
   F.wait = () => new Promise(r => F.w.push(r));
   return F;
 }
-// TEMP measurement (?stat=1, preview only): where engine time goes, how much an opening table / lichess cloud evals could save.
-const STAT = /[?&]stat=1/.test(location.search) ? { W: 0, wall: 0, verify: 0, all: 0, n: 0, book: 0, bookN: 0, p16: 0, p16N: 0, p24: 0, cloud: null } : null;
-let BOOKSET = null;
-if (STAT) setTimeout(() => loadOpenings().catch(() => {}), 0);
-function bookSet() {
-  if (BOOKSET) return BOOKSET; BOOKSET = new Set(['']);
-  for (const o of (window.OPENINGS || [])) { const m = o[2].split(' '); for (let k = 1; k <= m.length; k++) BOOKSET.add(m.slice(0, k).join(' ')); }
-  return BOOKSET;
-}
-function statPos(p, fen, ms, nodes) {
-  const i = p.fens.indexOf(fen); STAT.all += ms; STAT.n++;
-  if (i < 0) return;
-  if (bookSet().has(p.uci.slice(0, i).join(' '))) { STAT.book += ms; STAT.bookN++; }
-  if (i < 16) { STAT.p16 += ms; STAT.p16N++; }
-  if (i < 24) STAT.p24 += ms;
-}
-function statShow() {
-  let d = document.getElementById('statbox'); if (!d) { d = document.createElement('pre'); d.id = 'statbox'; d.style.cssText = 'position:fixed;left:0;bottom:0;z-index:99999;background:#fff;color:#000;font:12px monospace;padding:6px;max-width:100vw;white-space:pre-wrap;border:1px solid #000'; document.body.appendChild(d); }
-  const r = x => Math.round(x / 100) / 10;
-  d.textContent = `STAT W=${STAT.W} cores=${STAT.cores} mem=${STAT.mem} touch=${STAT.touch} games=${STAT.games} wall=${r(STAT.wall)}s\nengine-sum=${r(STAT.all)}s pos=${STAT.n} verify=${r(STAT.verify)}s\nbook=${r(STAT.book)}s (${STAT.bookN} pos) ply<16=${r(STAT.p16)}s (${STAT.p16N}) ply<24=${r(STAT.p24)}s\ncloud=${JSON.stringify(STAT.cloud)}`;
-}
-async function statCloud(games) {
-  // lichess cloud evals for the first 10 games, ply by ply until the first miss (sequential, slow on purpose)
-  const c = STAT.cloud = { games: 0, hits: 0, depthSum: 0, err: 0, hitMs: 0 }; statShow();
-  for (const p of games.slice(0, 10)) {
-    let k = 0;
-    for (; k < Math.min(p.fens.length, 40); k++) {
-      await new Promise(r => setTimeout(r, 400));
-      let res; try { res = await fetch('https://lichess.org/api/cloud-eval?fen=' + encodeURIComponent(p.fens[k])); } catch (e) { c.err++; break; }
-      if (res.status === 429) { c.err++; c.rate = 1; statShow(); return; }
-      if (!res.ok) break;
-      const j = await res.json(); c.hits++; c.depthSum += j.depth || 0;
-    }
-    c.games++; c.plies = (c.plies || []).concat(k); statShow();
-  }
-}
 async function analyseList(src, onProg) {
   const F = Array.isArray(src) ? gameFeed() : src;
   if (Array.isArray(src)) { F.push(src); F.end(); }
@@ -255,16 +219,14 @@ async function analyseList(src, onProg) {
   };
   take();
   let done = 0, next = 0, finished = 0; const t0 = performance.now();
-  // games are independent: several engines (one per CPU core, max 4) analyse different games at once.
-  // Same engine, same node budget per position, so the result is the same as one by one, only faster (up to 6 on strong computers).
+  // games are independent: several engines (one per CPU core but one) analyse different games at once.
+  // Same engine, same node budget per position, so the result is the same as one by one, only faster. Measured Dec 16: 1 vs 2 engines on the same 51 games gave the same mistakes.
   // Phones/tablets stay at max 6 (heat, memory). Computers use every core but one, up to 12.
   // Safari does not report deviceMemory: a computer then counts as 8 GB (was 4 -> only 4 engines on Macs).
   const touch = (navigator.maxTouchPoints || 0) > 0 && !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
   const cap = touch ? 6 : 12;
   const cores = navigator.hardwareConcurrency || 2, mem = navigator.deviceMemory || (touch ? 4 : 8);
-  let W = Math.max(1, Math.min(cap, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : cap, F.done ? parsed.length : cap));
-  const WQ = STAT && +((location.search.match(/[?&]w=(\d+)/) || [])[1] || 0); if (WQ) W = WQ;
-  if (STAT) STAT.W = W, STAT.cores = cores, STAT.mem = navigator.deviceMemory || null, STAT.touch = touch;
+  const W = Math.max(1, Math.min(cap, cores - 1, mem < 4 ? 2 : mem < 8 ? 4 : cap, F.done ? parsed.length : cap));
   async function worker(id) {
     let eng = id === 0 ? getEngine() : new Engine();
     try { await eng.ready; } catch (e) { if (id > 0) return; eng = getEngine(); await eng.ready; }
@@ -274,7 +236,7 @@ async function analyseList(src, onProg) {
       const gi = next++;
       const { raw, p } = parsed[gi];
       let mine = 0;
-      const run = () => C.analyseGame(p, async (f, o) => { const t = performance.now(); const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); if (STAT) statPos(p, f, performance.now() - t, o.nodes); return r; }, {
+      const run = () => C.analyseGame(p, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, {
         nodes: NODES,
         onPosition: () => { done++; mine++; if (done % 4 === 0) onProg(Math.min(finished, parsed.length - 1), parsed.length, done, total, (performance.now() - t0) / done, !F.done); },
       });
@@ -283,7 +245,7 @@ async function analyseList(src, onProg) {
       try { ev = await run(); }
       catch (err) { save(); done -= mine; mine = 0; eng = id === 0 ? getEngine() : new Engine(); await eng.ready; ev = await run(); }
       // deeper re-check of the moves flagged as mistakes (keeps the fast evals if the engine fails here)
-      try { ev = await C.verifyGame(p, ev, async (f, o) => { const t = performance.now(); const r = await eng.analyse(f, o); if (STAT) STAT.verify += performance.now() - t; if (r.failed) throw new Error('engine-crash'); return r; }, { nodes: 120000 }); } catch (err) {}
+      try { ev = await C.verifyGame(p, ev, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, { nodes: 120000 }); } catch (err) {}
       const slim = ev.map(s => ({ c: s.c, m: s.m, b: s.b, p: (s.p || []).slice(0, 8) }));
       S.games[p.id] = { url: p.url, tc: p.timeClass, end: p.date, pgn: raw.pgn, ev: slim, sum: C.classifyGame(p, slim) };
       finished++;
@@ -292,7 +254,6 @@ async function analyseList(src, onProg) {
     if (id > 0) try { eng.w.terminate(); } catch (e) {}
   }
   await Promise.all(Array.from({ length: W }, (_, i) => worker(i)));
-  if (STAT) { STAT.wall = performance.now() - t0; STAT.games = parsed.length; statShow(); statCloud(parsed.map(x => x.p)); }
   save();
   if (F.err) throw F.err;
   return parsed.length;
