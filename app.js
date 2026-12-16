@@ -694,11 +694,17 @@ function prevFenOf(e) {
   let f = null;
   const rec = S.games[e.gameId];
   if (rec && rec.pgn) {
-    if (!GAMEFENS.has(e.gameId)) { const p = C.parseGame({ pgn: rec.pgn, url: rec.url, time_class: rec.tc, end_time: rec.end / 1000 }, S.user); GAMEFENS.set(e.gameId, p ? p.fens : []); }
-    f = GAMEFENS.get(e.gameId)[e.i - 1] || null;
+    f = gameOf(e).fens[e.i - 1] || null;
   }
   PREVFEN.set(k, f);
   return f;
+}
+// the whole game of a mistake (positions, moves), parsed once
+function gameOf(e) {
+  if (GAMEFENS.has(e.gameId)) return GAMEFENS.get(e.gameId);
+  const rec = S.games[e.gameId]; let g = { fens: [], uci: [], san: [] };
+  if (rec && rec.pgn) { const p = C.parseGame({ pgn: rec.pgn, url: rec.url, time_class: rec.tc, end_time: rec.end / 1000 }, S.user); if (p) g = { fens: p.fens, uci: p.uci, san: p.san }; }
+  GAMEFENS.set(e.gameId, g); return g;
 }
 function info(e) { if (!e._pi) e._pi = C.puzzleInfo(e.fen, e.pv && e.pv.length ? e.pv : [e.best], e.myMate, prevFenOf(e), e.prev); return e._pi; }
 // A clear example: the move cost at least 2 pawns (engine, before vs after the move) and the board is not a bare
@@ -1137,8 +1143,11 @@ function card() {
   });
 }
 
-// WATCH step: one screen. Rule first (signalling), then the board shows the mistake and its cost.
-// No move-by-move narration: the board already shows the moves (redundancy principle, Sweller/Mayer).
+// WATCH step, step by step (like Chess.com Game Review and Lichess "Learn from your mistakes"):
+// nothing moves by itself. It opens on the position before the mistake (opponent's last move lit up),
+// ▶ shows your move, then the reply, one move per tap; ◀ goes back, also into the game before the mistake.
+let SEEKEY = null;
+document.addEventListener('keydown', ev => { if (SEEKEY && !ev.altKey && !ev.ctrlKey && !ev.metaKey && !/INPUT|TEXTAREA|SELECT/.test((ev.target && ev.target.tagName) || '')) SEEKEY(ev); });
 function seeStep(e, day, m) {
   const token = {};
   const alive = () => token === cardToken && $('#see');
@@ -1151,62 +1160,68 @@ function seeStep(e, day, m) {
   try { myMv = c0.move({ from: e.played.slice(0, 2), to: e.played.slice(2, 4), promotion: e.played[4] || 'q' }); } catch (err) {}
   const fen1 = c0.fen();
   const pvA = evA && evA.p && evA.p.length ? evA.p : e.replyUci ? [e.replyUci] : [];
-  const line = !lossy ? [] : e.theirMate > 0 ? settleLine(fen1, pvA, Math.min(7, e.theirMate * 2 - 1), true) : settleLine(fen1, pvA, 10);
+  const line = !lossy || !myMv ? [] : e.theirMate > 0 ? settleLine(fen1, pvA, Math.min(7, e.theirMate * 2 - 1), true) : settleLine(fen1, pvA, 10);
   const T = tally([myMv, ...line.map(x => x.mv)].filter(Boolean), me);
   const rule = ruleOf(e);
   const why = plainWhy(e);
   const sideRu = me === 'w' ? 'белые' : 'чёрные', sideEn = me === 'w' ? 'White' : 'Black';
-  function draw(fen, o) { paintBoard($('#bd'), fen, { flip, hl: o.hl, arrows: o.arrows }); }
   const resultCard = () => {
     if (!lossy) {
       const g = e.myMate > 0 ? L('мат', 'mate') : e.bestGain >= 1 ? gainRu(e.bestGain) : L('большой перевес', 'a big advantage');
-      return `<p class="losscard up"><span>${L('Здесь был ход, который давал', 'There was a move here that gave you')} <b>${esc(g)}</b>.</span></p>`;
+      return `<p class="losscard up"><span>${L('А здесь был ход, который давал', 'There was a move here that gave you')} <b>${esc(g)}</b>.</span></p>`;
     }
     if (e.theirMate > 0) return `<p class="losscard down">${L(`Итог: тебе ставят мат за ${e.theirMate} ${C.plural(e.theirMate, 'ход', 'хода', 'ходов')}.`, `Result: you get mated in ${e.theirMate}.`)}</p>`;
     return `<p class="losscard down">${T.lost[0] ? `<span class="pc ${me}${T.lost.slice().sort((a, b) => PV_[b] - PV_[a])[0]} lossic"></span>` : ''}<span>${L('Итог', 'Result')}: ${esc(lossWords(T))}</span></p>`;
   };
-  const seqItem = x => {
-    const mine = x.mv.color === me;
-    const tag = x.mv.captured ? ` — <b class="${mine ? 'pos' : 'neg'}">${mine ? L('забираешь', 'you take') : L('забирает', 'takes')} ${ACC_()[x.mv.captured]}</b>` : '';
-    return `<li class="${mine ? 'me' : 'opp'}"><b>${mine ? L('ты', 'you') : L('соперник', 'opponent')}:</b> ${esc(SN(x.mv.san))}${tag}</li>`;
-  };
-  // no waiting: the rule pops in first (animation shows what to read), the board slides in right after
-  const sameAsLast = !!m.w && LAST_W === m.w; LAST_W = m.w || null;
-  async function play(first) {
-    const sec = $('#see');
-    const hl0 = e.prev ? { [e.prev.slice(0, 2)]: 'last', [e.prev.slice(2, 4)]: 'last' } : {};
-    draw(e.fen, { hl: hl0 }); setBar(evB, flip);
-    $('#txt').innerHTML = ''; $('#again').disabled = true;
-    sec.classList.remove('st2');
-    await sleep(first ? 900 : 500); if (!alive()) return;
-    if (!lossy) {
-      draw(e.fen, { arrows: [{ uci: e.played, c: 'bad' }], hl: { [e.played.slice(0, 2)]: 'from', [e.played.slice(2, 4)]: 'bad' } });
-      $('#txt').innerHTML = `${resultCard()}${why ? `<p class="whyline">${esc(why)}</p>` : ''}`;
-    } else {
-      await slideMove(e.played, $('#bd'), 900); if (!alive()) return;
-      draw(fen1, { hl: { [e.played.slice(0, 2)]: 'from', [e.played.slice(2, 4)]: 'bad' }, arrows: [{ uci: e.played, c: 'bad' }] }); setBar(evA, flip);
-      const items = myMv ? [seqItem({ mv: myMv })] : [];
-      const box = () => `<ol class="seq">${items.join('')}</ol>`;
-      $('#txt').innerHTML = box();
-      for (const x of line) {
-        await sleep(650); if (!alive()) return;
-        await slideMove(x.mv.from + x.mv.to, $('#bd'), 800); if (!alive()) return;
-        const lostHere = x.mv.captured && x.mv.color !== me;
-        draw(x.fen, { hl: { [x.mv.from]: 'last', [x.mv.to]: lostHere ? 'bad' : 'last' } });
-        items.push(seqItem(x)); $('#txt').innerHTML = box();
-      }
-      await sleep(300); if (!alive()) return;
-      $('#txt').innerHTML = `${resultCard()}${why ? `<p class="whyline">${esc(why)}</p>` : ''}<details class="more"><summary>${L('Ходы', 'Moves')}</summary>${box()}</details>`;
-    }
-    await sleep(500); if (!alive()) return;
-    $('#nx').disabled = false; $('#again').disabled = false; sec.classList.add('st2');
-    $('#nx').focus({ preventScroll: true });
+  const who = c => c === me ? L('Ты', 'You') : L('Соперник', 'Opponent');
+  const capTag = mv => mv.captured ? ` — <b class="${mv.color === me ? 'pos' : 'neg'}">${mv.color === me ? L('забираешь', 'you take') : L('забирает', 'takes')} ${ACC_()[mv.captured]}</b>` : '';
+  const hlMove = (uci, cls) => uci ? { [uci.slice(0, 2)]: cls === 'bad' ? 'from' : 'last', [uci.slice(2, 4)]: cls || 'last' } : {};
+  // frames: a few moves of the game before (context), the position before the mistake, your move, the reply line
+  const G = gameOf(e); const F = [];
+  const sameGame = G.fens[e.i] && G.fens[e.i].split(' ')[0] === e.fen.split(' ')[0];
+  if (sameGame) for (let j = Math.max(1, e.i - 4); j < e.i; j++) {
+    const mover = G.fens[j - 1].split(' ')[1];
+    F.push({ ctx: true, fen: G.fens[j], hl: hlMove(G.uci[j - 1]), uci: G.uci[j - 1], ev: rec && rec.ev ? rec.ev[j] : null,
+      txt: `<p class="fcap"><span class="muted">${L('Партия', 'Game')}, ${L('ход', 'move')} ${Math.floor((j - 1) / 2) + 1}.</span> ${who(mover)}: <b>${esc(SN(G.san[j - 1]))}</b></p>` });
   }
-  const gameLine = () => [e.played, ...line.map(x => x.mv.from + x.mv.to + (x.mv.promotion || ''))];
+  const P0 = F.length;
+  F.push({ fen: e.fen, hl: hlMove(e.prev), uci: sameGame && e.i > 0 ? G.uci[e.i - 1] : null, ev: evB,
+    txt: `<p class="fcap"><b>${L(`Ход ${e.moveNo}. Ходишь ты`, `Move ${e.moveNo}. Your move`)}</b> (${L(sideRu, sideEn)}${wpBefore != null ? ', ' + esc(chanceWord(wpBefore)) : ''}).${e.prevSan ? ` ${L('Соперник только что сыграл', 'Your opponent just played')} <b>${esc(SN(e.prevSan))}</b>.` : ''}</p>
+      <p class="muted small">${L('Посмотри позицию. Дальше — ▶', 'Look at the position. Next: ▶')}</p>` });
+  if (myMv) F.push({ fen: fen1, hl: hlMove(e.played, 'bad'), arrows: [{ uci: e.played, c: 'bad' }], uci: e.played, ev: evA, mine: true,
+    txt: `<p class="fcap">${L('Ты сыграл', 'You played')} <b class="neg">${esc(SN(myMv.san))}</b>${capTag(myMv)}${lossy ? ' — ' + L('это ошибка.', 'a mistake.') : '.'}</p>` });
+  for (const x of line) {
+    const lostHere = x.mv.captured && x.mv.color !== me;
+    F.push({ fen: x.fen, hl: hlMove(x.mv.from + x.mv.to, lostHere ? 'bad' : 'last'), uci: x.mv.from + x.mv.to + (x.mv.promotion || ''), ev: evA,
+      txt: `<p class="fcap">${who(x.mv.color)}: <b>${esc(SN(x.mv.san))}</b>${capTag(x.mv)}</p>` });
+  }
+  const endTxt = `${resultCard()}${why ? `<p class="whyline">${esc(why)}</p>` : ''}`;
+  F[F.length - 1].txt += endTxt;
+  F[F.length - 1].end = true;
+  const nMain = F.length - P0;
+  let cur = P0;
+  const sameAsLast = !!m.w && LAST_W === m.w; LAST_W = m.w || null;
+  function show(k, anim) {
+    if (!alive()) return;
+    const f = F[k], prev = cur; cur = k;
+    const go = () => {
+      if (!alive() || cur !== k) return;
+      paintBoard($('#bd'), f.fen, { flip, hl: f.hl, arrows: f.arrows }); if (f.ev) setBar(f.ev, flip);
+      $('#txt').innerHTML = f.txt;
+      $('#cnt').textContent = f.ctx ? L('партия', 'game') : `${k - P0 + 1}/${nMain}`;
+      $('#sprev').disabled = k === 0; $('#snext').disabled = k === F.length - 1;
+      $('#see').classList.toggle('st2', k === F.length - 1);
+    };
+    // a forward step slides the piece first, so the eye follows the move; going back just jumps
+    if (anim && k === prev + 1 && f.uci && !reduceMotion()) { paintBoard($('#bd'), F[prev].fen, { flip, hl: F[prev].hl }); slideMove(f.uci, $('#bd'), 260).then(go); }
+    else go();
+  }
+  const step = d => { const k = Math.max(0, Math.min(F.length - 1, cur + d)); if (k !== cur) show(k, d > 0); };
   function explore() {
-    if (XP) { xpClose(); $('#xpb').textContent = '🔍'; return; }
-    xpOpen({ fen: e.fen, flip, me, lastMove: e.prev, line: gameLine(), at: gameLine().length });
-    $('#xpb').textContent = '✕';
+    if (XP) { xpClose(); $('#xpb').textContent = '🔍 ' + L('Разобрать на доске', 'Explore on the board'); return; }
+    const gl = [e.played, ...line.map(x => x.mv.from + x.mv.to + (x.mv.promotion || ''))];
+    xpOpen({ fen: e.fen, flip, me, lastMove: e.prev, line: gl, at: Math.max(0, Math.min(gl.length, cur - P0)) });
+    $('#xpb').textContent = '✕ ' + L('Закрыть разбор', 'Close');
   }
   shell(`<header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
     <div class="dots">${Array.from({ length: day.ids.length }, (_, i) => `<span class="${i < day.idx ? 'on' : i === day.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
@@ -1215,17 +1230,22 @@ function seeStep(e, day, m) {
     ${rule ? ruleHero(rule) : ''}</div>
     <div class="play"><div class="pcol"><div class="bwrap">${EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
       <div class="side">
-        <p class="meta">${L(`Ты — <b>${sideRu}</b> · ход ${e.moveNo}`, `You are <b>${sideEn}</b> · move ${e.moveNo}`)}${wpBefore != null ? ` · ${esc(chanceWord(wpBefore))}` : ''}<br><span class="muted small">vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}</span></p>
         <div id="txt" class="seetxt" aria-live="polite"></div>
-        <div class="row"><button class="btn ghost" id="again" title="${L('Показать ещё раз', 'Show again')}">↺</button><button class="btn ghost" id="xpb" title="${L('Разобрать самому', 'Explore yourself')}">🔍</button><button class="btn big" id="nx">${L('Найди ход лучше →', 'Find a better move →')}</button></div></div></div>
+        <p class="meta2 muted small">vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))} · <button class="linkbtn" id="xpb">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button></p>
+        <div class="row seenav"><button class="btn ghost navb" id="sprev" aria-label="${L('Назад на ход', 'Previous move')}">◀</button><span class="cnt" id="cnt"></span><button class="btn navb fwd" id="snext" aria-label="${L('Следующий ход', 'Next move')}">▶</button><button class="btn big" id="nx">${L('Найди ход лучше →', 'Find a better move →')}</button></div></div></div>
   </section>`, null);
   cardToken = token;
-  $('#back').onclick = () => home();
-  $('#again').onclick = () => { if (XP) { xpClose(); $('#xpb').textContent = '🔍'; } play(false); };
+  const leave = () => { SEEKEY = null; };
+  $('#back').onclick = () => { leave(); home(); };
+  $('#sprev').onclick = () => step(-1);
+  $('#snext').onclick = () => step(1);
   $('#xpb').onclick = explore;
-  $('#nx').onclick = () => { day.seen[e.id] = 1; save(); card(); };
+  $('#nx').onclick = () => { leave(); day.seen[e.id] = 1; save(); card(); };
+  SEEKEY = ev => { if (!alive()) { SEEKEY = null; return; } if (XP) return; if (ev.key === 'ArrowRight') { ev.preventDefault(); step(1); } else if (ev.key === 'ArrowLeft') { ev.preventDefault(); step(-1); } };
+  // tap the right/left half of the board = next/previous move (the board is not playable on this screen)
+  $('#bd').onclick = ev => { const r = $('#bd').getBoundingClientRect(); step(ev.clientX > r.left + r.width / 2 ? 1 : -1); };
   day.seen = day.seen || {};
-  play(true);
+  show(P0, false);
 }
 const chanceWord = wp => wp >= 85 ? L('ты выигрываешь', 'you are winning') : wp >= 62 ? L('у тебя лучше', 'you are better') : wp >= 38 ? L('примерно равно', 'about equal') : wp >= 15 ? L('у тебя хуже', 'you are worse') : L('ты проигрываешь', 'you are losing');
 const gainRu = n => n >= 8 ? L('выигрыш ферзя', 'winning a queen') : n >= 5 ? L('выигрыш ладьи', 'winning a rook') : n >= 3 ? L('выигрыш фигуры', 'winning a piece') : n === 2 ? L('выигрыш двух пешек', 'winning two pawns') : L('выигрыш пешки', 'winning a pawn');

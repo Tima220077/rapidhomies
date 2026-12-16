@@ -13,7 +13,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2218%22 fill=%22%232f8f6b%22/%3E%3Cpath d=%22M22 50h22l-3-8c5-3 7-8 5-14-2-7-9-11-16-10l-2-4-3 6c-4 3-6 8-5 12l8-2-6 10z%22 fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=41"><link rel="stylesheet" href="account.css?v=41">
+<link rel="stylesheet" href="explore.css?v=42"><link rel="stylesheet" href="account.css?v=42">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -497,16 +497,52 @@ a,.link,.rh-link{color:var(--ink)}
 .bc .msg.ok{border-left-color:#1a7f50}
 .bcq{margin:12px 0}
 @media (max-width:700px){.bco{padding:12px 8px;font-size:1.15rem}body.focus .bc .kicker{display:none}body.focus .bcopts{margin:6px 0}body.focus .bc #nx{position:sticky;bottom:calc(10px + env(safe-area-inset-bottom));z-index:40}body.focus .bcq{margin:8px 0;font-size:14px}}
+/* v42: step-by-step mistake (no autoplay) + phone board like Chess.com/Lichess: edge to edge, little text above */
+.fcap{margin:0;font-size:1.05rem;line-height:1.4}
+.seetxt{min-height:0}
+.meta2{margin:6px 0 0}
+.linkbtn{font:inherit;font-weight:700;background:none;border:0;padding:4px 0;color:var(--ink);text-decoration:underline;cursor:pointer}
+.seenav{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;margin-top:10px}
+.seenav .navb{flex:none;min-width:56px;min-height:52px;padding:0 14px;font-size:20px}
+.seenav .navb:disabled{opacity:.35;cursor:default}
+.seenav .cnt{flex:none;min-width:34px;text-align:center;font-size:13px;font-weight:700;color:var(--muted);font-variant-numeric:tabular-nums}
+.seenav #nx{flex:1 1 auto;width:auto;margin:0;min-height:52px;font-size:16px;padding:10px 14px;background:var(--g2);color:var(--ink)}
+#see.st2 .seenav #nx{background:var(--ink);color:var(--bg)}
+#see:not(.st2) .seenav .fwd{background:var(--ink);color:var(--bg)}
+#see #bd{cursor:pointer}
+#see .play{animation:none}
+@media (max-width:700px){
+ body.focus .lesson{--bs:min(100vw,max(280px,calc(100vh - 238px)));--bs:min(100vw,max(280px,calc(100dvh - 238px)))}
+ body.focus .lesson .bwrap,body.focus .lesson .xp-top{width:var(--bs);max-width:none;margin:0 0 0 calc((100% - var(--bs)) / 2)}
+ body.focus .lesson .bwrap .evbar{display:none}
+ body.focus .lesson .bwrap .board{border-radius:0}
+ body.focus .lesson .xp{max-width:none}
+ body.focus .lesson-head:not(:has(button)){display:none}
+ body.focus #see .play{animation:none}
+ body.focus #app>header.top:has(.wbar)~.lesson{--bs:min(100vw,max(280px,calc(100dvh - 268px)))}
+ body.focus #app>header.top:has(.wbar)~.lesson .bwrap{max-width:none}
+ body.focus .lesson h2{font-size:.95rem;margin:0 0 4px}
+ body.focus .lesson .muted{margin:0 0 4px}
+ body.focus .lesson .introt{font-size:.9rem;font-weight:600;color:var(--muted);margin:0 0 4px}
+ body.focus .rulehero{margin:0 0 6px;padding:7px 12px}
+ body.focus .rulehero p,body.focus .rulehero.sm p{font-size:.98rem}
+ body.focus .play{gap:4px}
+ body.focus .play .side{margin-top:2px}
+ body.focus .fcap{font-size:1rem}
+ body.focus .seenav{gap:6px}
+ body.focus .seenav .navb{min-width:52px;padding:0 10px}
+ body.focus .seenav #nx{font-size:15px;padding:8px 10px}
+}
 </style>
 </head>
 <body>
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=41"></script>
-<script src="explore.js?v=41"></script>
-<script src="firebase-config.js?v=41"></script>
-<script src="account.js?v=41"></script>
-<script src="app.js?v=41"></script>
+<script src="core.js?v=42"></script>
+<script src="explore.js?v=42"></script>
+<script src="firebase-config.js?v=42"></script>
+<script src="account.js?v=42"></script>
+<script src="app.js?v=42"></script>
 </body>
 </html>
