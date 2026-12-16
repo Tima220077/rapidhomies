@@ -1,0 +1,4 @@
+rep.bin = 781 Polyglot Zobrist keys (8 bytes each, big-endian) followed by Polyglot book entries.
+Entries: Performance.bin (free Polyglot book, wbec-ridderkerk.nl, as shipped in python-chess test data),
+pruned to positions reachable from the start or from lichess-org/chess-openings lines through moves
+with at least 3% of the position's weight, up to ply 44. Built by tools in the rapidhomies thread notes.

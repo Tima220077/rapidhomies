@@ -135,13 +135,32 @@ function flushPos() {
     .catch(e => { posQ = Object.assign(q, posQ); LSs('rh:posq', posQ); console.warn('rh: pos save failed', e && e.code); });
 }
 
+// ---------------- opening courses (per-move repetition), synced like positions ----------------
+const OPMAX = { op: 3000, opc: 100 };
+let opQ = LSg('rh:opq', null) || { op: {}, opc: {} }, opT = null;
+function markOp(f, k, v) {
+  if (!OPMAX[f]) return;
+  if ((doc && doc[f] && doc[f][k] === v) || opQ[f][k] === v) return;
+  opQ[f][k] = String(v).slice(0, 400); LSs('rh:opq', opQ);
+  clearTimeout(opT); opT = setTimeout(flushOp, 1500);
+}
+function flushOp() {
+  if (!user || !db) return;
+  const out = {};
+  for (const f of ['op', 'opc']) { const n = Object.keys(opQ[f]).length; if (n && Object.keys((doc && doc[f]) || {}).length + n <= OPMAX[f]) out[f] = opQ[f]; }
+  if (!Object.keys(out).length) return;
+  const q = opQ; opQ = { op: out.op ? {} : q.op, opc: out.opc ? {} : q.opc }; LSs('rh:opq', opQ);
+  db.collection('users').doc(user.uid).set(out, { merge: true })
+    .catch(e => { for (const f in out) opQ[f] = Object.assign(out[f], opQ[f]); LSs('rh:opq', opQ); console.warn('rh: op save failed', e && e.code); });
+}
+
 // ---------------- sign-in ----------------
 async function onUser(u) {
   if (unsub) { unsub(); unsub = null; }
   user = u; doc = null;
   if (!u) {
     // signed out: this device goes back to an empty guest record, so the next account does not inherit it
-    if (LSg('rh:acct', null)) { me = blank(); keep(); LSs('rh:acct', null); posQ = {}; LSs('rh:posq', posQ); }
+    if (LSg('rh:acct', null)) { me = blank(); keep(); LSs('rh:acct', null); posQ = {}; LSs('rh:posq', posQ); opQ = { op: {}, opc: {} }; LSs('rh:opq', opQ); }
     pill(); return;
   }
   if (LSg('rh:acct', null) && LSg('rh:acct', null) !== u.uid) { const p = me.pend; me = blank(); me.pend = p; }
@@ -176,11 +195,12 @@ async function onUser(u) {
     if (doc.chess && !me.chess) me.chess = doc.chess;
     keep(); pill(); fillChess();
     if (doc.pos) window.dispatchEvent(new CustomEvent('rh:pos', { detail: doc.pos }));
+    if (doc.op || doc.opc) window.dispatchEvent(new CustomEvent('rh:op', { detail: { op: doc.op || {}, opc: doc.opc || {} } }));
     if (!refreshed) refreshPushToken();
     if (sheetOpen()) sheet();
   }, e => console.warn('rh: listen failed', e && e.code));
   window.dispatchEvent(new Event('rh:user'));
-  flushPos();
+  flushPos(); flushOp();
 }
 // a new device: put the saved Chess.com name into the start screen
 function fillChess() { const i = document.querySelector('#u'); if (i && !i.value && me.chess) i.value = me.chess; }
@@ -534,4 +554,5 @@ document.addEventListener('DOMContentLoaded', pill);
 if (document.readyState !== 'loading') setTimeout(pill, 0);
 
 window.RHA = { track, seed, setChess, streakNow, nudge, refresh: () => { pill(); if (sheetOpen()) { const v = document.querySelector('.rh-steps') ? 'ios' : undefined; sheet(v); } }, open: () => sheet(), signedIn: () => !!user, enabled: ON, posKey, markPos, pos: () => (doc && doc.pos) || {} };
+window.RHA.markOp = markOp; window.RHA.op = () => ({ op: (doc && doc.op) || {}, opc: (doc && doc.opc) || {} });
 })();
