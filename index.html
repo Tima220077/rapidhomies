@@ -517,7 +517,7 @@ a,.link,.rh-link{color:var(--ink)}
  body.focus .lesson .bwrap .evbar{display:none}
  body.focus .lesson .bwrap .board{border-radius:0}
  body.focus .lesson .xp{max-width:none}
- body.focus .lesson-head{display:none}
+ body.focus .lesson-head:not(:has(button)){display:none}
  body.focus #see .play{animation:none}
  body.focus #app>header.top:has(.wbar)~.lesson{--bs:min(100vw,max(280px,calc(100dvh - 268px)))}
  body.focus #app>header.top:has(.wbar)~.lesson .bwrap{max-width:none}
