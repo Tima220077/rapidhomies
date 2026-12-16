@@ -176,11 +176,11 @@ async function onUser(u) {
     if (doc.chess && !me.chess) me.chess = doc.chess;
     keep(); pill(); fillChess();
     if (doc.pos) window.dispatchEvent(new CustomEvent('rh:pos', { detail: doc.pos }));
+    if (!refreshed) refreshPushToken();
     if (sheetOpen()) sheet();
   }, e => console.warn('rh: listen failed', e && e.code));
   window.dispatchEvent(new Event('rh:user'));
   flushPos();
-  refreshPushToken();
 }
 // a new device: put the saved Chess.com name into the start screen
 function fillChess() { const i = document.querySelector('#u'); if (i && !i.value && me.chess) i.value = me.chess; }
@@ -283,20 +283,28 @@ async function getToken() {
   const reg = await navigator.serviceWorker.ready;
   return m.getToken({ vapidKey: VAPID, serviceWorkerRegistration: reg });
 }
+// Save this device's push token on the user's doc, newest last, at most 8 devices (oldest dropped).
+async function saveToken(token, extra) {
+  const have = (doc && doc.push && Array.isArray(doc.push.tokens)) ? doc.push.tokens : [];
+  const tokens = have.filter(t => t !== token).concat(token).slice(-8);
+  await db.collection('users').doc(user.uid).set(Object.assign({ push: Object.assign({ tokens }, extra || {}) }, extra && extra.on ? { tz: (-new Date().getTimezoneOffset() || 0), lang: document.documentElement.lang === 'en' ? 'en' : 'ru' } : {}), { merge: true });
+  if (doc) doc.push = Object.assign({}, doc.push, { tokens }, extra || {});
+  LSs('rh:pushtok', token);
+}
 async function enablePush() {
   if (!user) return sheet();
   if (IOS && !standalone()) return sheet('ios', true);
   if (!pushSupported()) { toast(T('Этот браузер не умеет присылать напоминания.', 'This browser cannot show reminders.')); return; }
   const perm = await Notification.requestPermission();
-  if (perm !== 'granted') { toast(T('Уведомления выключены в настройках браузера.', 'Notifications are blocked in the browser settings.')); return; }
+  if (perm !== 'granted') { toast(T('Уведомления запрещены. Разреши их для сайта в настройках браузера.', 'Notifications are blocked. Allow them for this site in the browser settings.')); return; }
   try {
     const token = await getToken();
-    const F = fb.firestore.FieldValue;
-    const tokens = (doc && doc.push && doc.push.tokens) || [];
-    await db.collection('users').doc(user.uid).set({ push: { on: true, hour: 19, tokens: tokens.length >= 8 ? [token] : F.arrayUnion(token) }, tz: (-new Date().getTimezoneOffset() || 0), lang: document.documentElement.lang === 'en' ? 'en' : 'ru' }, { merge: true });
-    LSs('rh:pushtok', token);
-    toast(T('🔔 Напомню вечером, если ещё не занимался', '🔔 I will remind you in the evening if you have not practised'));
-  } catch (e) { console.warn('rh: push', e); toast(T('Не получилось включить напоминания.', 'Could not turn reminders on.')); }
+    if (!token) throw new Error('no token');
+    await saveToken(token, { on: true, hour: 19 });
+    if (sheetOpen()) sheet();
+    toast(T('🔔 Включено. Сейчас придёт проверочное уведомление.', '🔔 On. A test notification is on its way.'));
+    setTimeout(() => testPush(true), 1200);
+  } catch (e) { console.warn('rh: push', e); toast(T('Не получилось включить напоминания', 'Could not turn reminders on') + (e && e.code ? ` (${String(e.code).replace('messaging/', '')})` : '') + '.'); }
 }
 async function disablePush() {
   if (!user) return;
@@ -306,19 +314,39 @@ async function disablePush() {
   try { if (messaging) await messaging.deleteToken(); } catch (e) {}
   LSs('rh:pushtok', null);
 }
-async function refreshPushToken() {
-  if (!VAPID || !pushSupported() || Notification.permission !== 'granted' || !LSg('rh:pushtok', null)) return;
+// On every visit: if reminders are on and this browser allows them, make sure its current token is on the doc.
+// Tokens change (browser updates, cleared data, the server dropping a dead one), and a missing token = no reminder.
+let refreshed = false;
+async function refreshPushToken(force) {
+  if (!user || !doc || !VAPID || !pushSupported() || Notification.permission !== 'granted') return false;
+  if (!(doc.push && doc.push.on)) return false;
+  if (refreshed && !force) return true;
+  refreshed = true;
   try {
     const tok = await getToken();
-    if (tok && tok !== LSg('rh:pushtok', null) && user) { await db.collection('users').doc(user.uid).set({ push: { tokens: fb.firestore.FieldValue.arrayUnion(tok) } }, { merge: true }); LSs('rh:pushtok', tok); }
-  } catch (e) {}
+    if (!tok) return false;
+    const have = Array.isArray(doc.push.tokens) ? doc.push.tokens : [];
+    if (!have.includes(tok)) await saveToken(tok);
+    else LSs('rh:pushtok', tok);
+    return true;
+  } catch (e) { console.warn('rh: push token', e && (e.code || e.message)); refreshed = false; return false; }
 }
-async function testPush() {
+async function testPush(quiet, again) {
   try {
+    if (Notification.permission !== 'granted') { toast(T('Уведомления запрещены в браузере. Разреши их для сайта в настройках.', 'Notifications are blocked in this browser. Allow them for this site in the settings.')); return; }
+    await refreshPushToken(true);
     const idt = await user.getIdToken();
     const r = await fetch('/api/remind', { method: 'POST', headers: { Authorization: 'Bearer ' + idt } });
     const j = await r.json().catch(() => ({}));
-    toast(r.ok && j.sent ? T('Отправил. Сверни сайт и жди 🔔', 'Sent. Switch away and wait for the 🔔') : T('Не дошло: сервер напоминаний ещё не настроен.', 'Not delivered: the reminder server is not set up yet.'));
+    if (r.ok && j.sent) { if (!quiet) toast(T(`Отправил на ${j.sent} ${j.sent === 1 ? 'устройство' : j.sent < 5 ? 'устройства' : 'устройств'}. Уведомление придёт через пару секунд 🔔`, `Sent to ${j.sent} device${j.sent === 1 ? '' : 's'}. It arrives in a few seconds 🔔`)); return; }
+    if (r.ok && j.dead && !j.sent) {
+      // the browser's subscription expired: get a fresh one and try once more
+      refreshed = false; try { if (messaging) await messaging.deleteToken(); } catch (e) {}
+      if (!again) return testPush(quiet, true);
+      toast(T('Подписка устройства слетела. Нажми «Выключить», потом включи напоминания снова.', 'This device lost its subscription. Turn reminders off and on again.')); return;
+    }
+    if (r.ok && !j.devices) { toast(T('Нет подписанных устройств. Включи напоминания заново.', 'No devices subscribed. Turn reminders on again.')); return; }
+    toast(T('Не дошло', 'Not delivered') + (j.errors && j.errors[0] ? ': ' + j.errors[0] : j.error ? ': ' + j.error : '.'));
   } catch (e) { toast(T('Не дошло. Проверь интернет.', 'Not delivered. Check your connection.')); }
 }
 
@@ -384,7 +412,9 @@ function sheet(view, flag) {
     body = `<div class="rh-who">${user.photoURL ? `<img src="${esc(user.photoURL)}" alt="" referrerpolicy="no-referrer">` : `<span class="rh-av big">${esc(((user.displayName || user.email || '?')[0]).toUpperCase())}</span>`}<div><b>${esc(user.displayName || (user.email || '').split('@')[0])}</b><small>${esc(user.email || '')}</small></div></div>
       ${statsHTML()}
       ${canPush ? (pushOn()
-        ? `<div class="rh-row"><span>🔔 ${T('Напоминание вечером, если не занимался', 'Evening reminder if you have not practised')}</span><button class="rh-link" data-a="pushoff">${T('Выключить', 'Turn off')}</button></div><button class="rh-link" data-a="pushtest">${T('Проверить напоминание', 'Test the reminder')}</button>`
+        ? `<div class="rh-row"><span>🔔 ${T('Напоминания включены: вечером, если не занимался', 'Reminders on: in the evening if you have not practised')}</span></div><div class="rh-row"><button class="btn" data-a="pushtest">${T('Тест', 'Test')}</button><button class="rh-link" data-a="pushoff">${T('Выключить', 'Turn off')}</button></div>`
+        : pushSupported() && Notification.permission === 'denied'
+        ? `<p class="rh-mute">🔕 ${T('Уведомления для сайта запрещены в браузере. Разреши их в настройках сайта (значок слева от адреса) и обнови страницу.', 'Notifications are blocked for this site. Allow them in the site settings (icon left of the address) and reload.')}</p>`
         : `<button class="btn big" data-a="push">🔔 ${T('Напоминать, чтобы не терять серию', 'Remind me so I keep my streak')}</button>`) : ''}
       ${canInstall() ? `<button class="btn big ghost" data-a="install">📲 ${T('Установить приложение', 'Install the app')}</button>` : ''}
       <button class="rh-link rh-out" data-a="out">${T('Выйти', 'Sign out')}</button>`;
@@ -422,9 +452,9 @@ function sheet(view, flag) {
     if (act === 'real') return openReal();
     if (act === 'install') return install();
     if (act === 'push') { busy(a, true); await enablePush(); return sheetOpen() && view !== 'ios' ? sheet() : null; }
-    if (act === 'pushoff') { await disablePush(); return; }
+    if (act === 'pushoff') { await disablePush(); toast(T('Напоминания выключены', 'Reminders off')); return; }
     if (act === 'pushtest') return testPush();
-    if (act === 'out') { await disablePush().catch(() => {}); try { window.google && google.accounts && google.accounts.id.disableAutoSelect(); } catch (e) {} await fb.auth().signOut(); close(); toast(T('Ты вышел', 'Signed out')); return; }
+    if (act === 'out') { await disablePush().catch(() => {}); refreshed = false; try { window.google && google.accounts && google.accounts.id.disableAutoSelect(); } catch (e) {} await fb.auth().signOut(); close(); toast(T('Ты вышел', 'Signed out')); return; }
     if (act === 'google') { err(''); busy(a, true); try { await google(); } catch (e) { err(errText(e)); } busy(a, false); return; }
     if (act === 'reset') {
       const em = w.querySelector('input[name=email]').value.trim();
