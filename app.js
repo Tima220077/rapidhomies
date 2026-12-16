@@ -2967,7 +2967,7 @@ function repRun(ck, queue, mode, all) {
       shell(`<section class="band lesson"><div class="card"><p>${L('Stockfish дописывает последний ход линии…', 'Stockfish is adding the last move of the line…')}</p></div></section>`);
       const t0 = screenTok; await extendLine(1, true); if (screenTok !== t0) return;
     }
-    st.from = mode === 'learn' && st.stage === 1 ? 0 : st.from;
+    st.from = mode === 'learn' && st.stage === 1 ? 0 : st.from; st.whole = false;
     st.fen = new Chess().fen();
     screen();
   }
@@ -3070,7 +3070,7 @@ function repRun(ck, queue, mode, all) {
     if (mode === 'learn' && st.stage === 1) {
       say(L(`<b>Линия пройдена: ${nMine} ${C.plural(nMine, 'твой ход', 'твоих хода', 'твоих ходов')}.</b> ${endNote}<br>Теперь то же самое по памяти.`, `<b>Line done: ${nMine} moves of yours.</b> ${endNote}<br>Now the same from memory.`), 'ok');
       row(`<button class="btn" id="cgo">${L('По памяти →', 'From memory →')}</button><button class="btn ghost" id="cagain">↺ ${L('Ещё раз', 'Again')}</button>${contBtn}`);
-      $('#cgo').onclick = () => { st.stage = 2; restartLine(); };
+      $('#cgo').onclick = () => { st.stage = 2; if (st.whole) { st.from = 0; st.whole = false; } restartLine(); };
       $('#cagain').onclick = () => restartLine();
       wireCont();
       return;
@@ -3120,8 +3120,8 @@ function repRun(ck, queue, mode, all) {
       st.busy = false;
       if (!$('#bd')) return;
       if (!ok) { say(L('Stockfish сейчас недоступен. Попробуй ещё раз.', 'Stockfish is not available right now. Try again.'), 'bad'); b.disabled = false; return; }
-      // learn just the new part: watch it, then from memory
-      mode = 'learn'; st.stage = 1; if (!keep) st.from = old; st.q = [st.li]; st.qi = 0; st.i = 0; st.errs = 0; st.bad = new Set(); st.fen = new Chess().fen(); screen();
+      // watch just the new part; if the line was not learned yet, «по памяти» then asks the whole line
+      mode = 'learn'; st.stage = 1; st.whole = keep; st.from = old; st.q = [st.li]; st.qi = 0; st.i = 0; st.errs = 0; st.bad = new Set(); st.fen = new Chess().fen(); screen();
     };
   }
   function restartLine() { st.i = 0; st.errs = 0; st.miss = 0; st.bad = new Set(); st.fen = new Chess().fen(); st.sel = null; screen(); }

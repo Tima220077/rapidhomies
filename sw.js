@@ -1,5 +1,5 @@
 /* rapidhomies service worker: makes the site installable, opens fast offline-tolerant, shows reminders. */
-const CACHE = 'rh-v46';
+const CACHE = 'rh-v47';
 const SHELL = ['/', '/index.html', '/chess.js', '/pieces.css', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 // Reminders. The server sends data-only Web Push messages (through Firebase Cloud Messaging) and this
