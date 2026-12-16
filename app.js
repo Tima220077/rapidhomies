@@ -2860,7 +2860,7 @@ function repMigrate() {
   repSave();
 }
 const opDay = () => Math.floor(Date.now() / 864e5);
-const inWhen = ms => { const h = Math.max(1, Math.round((ms - Date.now()) / 36e5)); return h < 24 ? L(`через ${h} ч`, `in ${h} h`) : L(`через ${Math.round(h / 24)} дн.`, `in ${Math.round(h / 24)} d`); };
+const inWhen = ms => { const h = Math.max(1, Math.round((ms - Date.now()) / 36e5)); return h < 24 ? L(`через ${h} ч`, `in ${h} h`) : L(`через ${Math.round(h / 24)} дн`, `in ${Math.round(h / 24)} d`); };
 function sanLine(moves, from, upto) {
   const ch = new Chess(); const out = [];
   moves.forEach((u, i) => { const m = mkU(ch, u); if (i >= from && i < (upto == null ? moves.length : upto)) out.push((i % 2 === 0 ? (i / 2 + 1) + '.' : (i === from ? (i + 1) / 2 + '…' : '')) + SN(m.san)); });
