@@ -3023,7 +3023,7 @@ function repRun(ck, queue, mode, all) {
     if (mode !== 'learn' && !st.graded.has(i)) { st.graded.add(i); cardGrade(keyAt(i), false); st.wrongs++; }
     paint([{ uci: u, c: 'best' }], i ? st.line.moves[i - 1] : null);
     const w = whyAt(i);
-    say(`${forced ? '' : L('Не тот ход. ', 'Not that one. ')}${L('Нужен', 'It is')} <b>${esc(SN(sanAt(i)))}</b>${w ? `: ${esc(w)}` : '.'} ${L('Сыграй его.', 'Play it.')}`, 'bad');
+    say(`${forced ? '' : L('Не тот ход. ', 'Not that one. ')}${L('Нужен', 'It is')} <b>${esc(SN(sanAt(i)))}</b>${w ? `. ${esc(w)}` : '.'} ${L('Сыграй его.', 'Play it.')}`, 'bad');
     row('');
   }
   async function tryMove(from, to, slid) {
@@ -3069,9 +3069,10 @@ function repRun(ck, queue, mode, all) {
     const endNote = st.line.end === 'eng' ? L('Дальше книги ходы Stockfish.', 'Past the book: Stockfish moves.') : st.line.end === 'theory' ? L(`Книга закончилась на ${Math.ceil(st.line.moves.length / 2)}-м ходу.`, `The book ends at move ${Math.ceil(st.line.moves.length / 2)}.`) : '';
     if (mode === 'learn' && st.stage === 1) {
       say(L(`<b>Линия пройдена: ${nMine} ${C.plural(nMine, 'твой ход', 'твоих хода', 'твоих ходов')}.</b> ${endNote}<br>Теперь то же самое по памяти.`, `<b>Line done: ${nMine} moves of yours.</b> ${endNote}<br>Now the same from memory.`), 'ok');
-      row(`<button class="btn" id="cgo">${L('По памяти →', 'From memory →')}</button><button class="btn ghost" id="cagain">↺ ${L('Ещё раз', 'Again')}</button>`);
+      row(`<button class="btn" id="cgo">${L('По памяти →', 'From memory →')}</button><button class="btn ghost" id="cagain">↺ ${L('Ещё раз', 'Again')}</button>${contBtn}`);
       $('#cgo').onclick = () => { st.stage = 2; restartLine(); };
       $('#cagain').onclick = () => restartLine();
+      wireCont();
       return;
     }
     if (mode === 'learn') {
@@ -3115,12 +3116,12 @@ function repRun(ck, queue, mode, all) {
     const b = $('#ccont'); if (!b) return;
     b.onclick = async () => {
       if (st.busy) return; st.busy = true; b.disabled = true;
-      const old = st.line.moves.length; const ok = await extendLine(8);
+      const old = st.line.moves.length, keep = mode === 'learn' && st.stage === 1; const ok = await extendLine(8);
       st.busy = false;
       if (!$('#bd')) return;
       if (!ok) { say(L('Stockfish сейчас недоступен. Попробуй ещё раз.', 'Stockfish is not available right now. Try again.'), 'bad'); b.disabled = false; return; }
       // learn just the new part: watch it, then from memory
-      mode = 'learn'; st.stage = 1; st.from = old; st.q = [st.li]; st.qi = 0; st.i = 0; st.errs = 0; st.bad = new Set(); st.fen = new Chess().fen(); screen();
+      mode = 'learn'; st.stage = 1; if (!keep) st.from = old; st.q = [st.li]; st.qi = 0; st.i = 0; st.errs = 0; st.bad = new Set(); st.fen = new Chess().fen(); screen();
     };
   }
   function restartLine() { st.i = 0; st.errs = 0; st.miss = 0; st.bad = new Set(); st.fen = new Chess().fen(); st.sel = null; screen(); }
