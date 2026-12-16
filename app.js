@@ -63,18 +63,26 @@ function save() {
 }
 
 // ---------------- engine ----------------
+let wasmP = null;
+function wasmBlob() {
+  if (!wasmP) wasmP = (async () => {
+    try {
+      const r = await fetch('engine/stockfish-18-lite-single.wasm');
+      if (r.ok) return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' }));
+    } catch (e) { /* fall back to the worker loading it itself */ }
+    wasmP = null; return null;
+  })();
+  return wasmP;
+}
 class Engine {
   constructor() {
     this.cb = null; this.lines = {}; this.chain = Promise.resolve();
     this.ready = (async () => {
       // Download the engine on the main thread and hand it to the worker as a blob:
       // some in-app browsers block network requests made from inside workers.
-      let url = 'engine/stockfish-18-lite-single.js';
-      try {
-        const r = await fetch('engine/stockfish-18-lite-single.wasm');
-        if (r.ok) url += '#' + encodeURIComponent(URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' })));
-      } catch (e) { /* fall back to the worker loading it itself */ }
-      this.w = new Worker(url);
+      // One download serves every engine (they used to fetch the same 7 MB file each).
+      const blob = await wasmBlob();
+      this.w = new Worker('engine/stockfish-18-lite-single.js' + (blob ? '#' + encodeURIComponent(blob) : ''));
       this.w.onmessage = e => this.on(String(e.data));
       this.w.onerror = () => this.fail();
       const ok = new Promise((res, rej) => { this._ok = res; this._rej = rej; setTimeout(() => { if (this._ok) { this.fail(); rej(new Error('engine-timeout')); } }, 45000); });
@@ -361,16 +369,19 @@ function startScreen(err) {
 }
 
 let lastLoad = [0, null, null];
+let WAIT = null; // puzzles while the first analysis runs (see waitStart)
 function loadingScreen() {
   shell(`<section class="band load"><div class="card loadcard">
     <div class="wow" role="note">${L(`<p class="w1">Сильные игроки отличаются не тем, что знают <s>больше дебютов</s>,</p><p class="w2">а тем, что <mark>реже «зевают»</mark>.</p><p class="w3">Это и будем тренировать.</p>`,
       `<p class="w1">Strong players don't stand out by knowing <s>more openings</s>,</p><p class="w2">but by <mark>blundering less often</mark>.</p><p class="w3">That is what we will train.</p>`)}</div>
     <div class="ring"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="52" class="track"/><circle cx="60" cy="60" r="52" class="bar" id="bar"/></svg><span id="pct">0%</span></div>
     <h2 id="lt">${L('Скачиваю партии…', 'Downloading games…')}</h2><p id="ls" class="muted">${L('Это нужно сделать только один раз.', 'This only needs to happen once.')}</p>
-  </div></section>`, () => { const [p] = lastLoad; loadingScreen(); setLoad(p); });
+    <div id="wgo"></div>
+  </div></section>`, () => { loadingScreen(); setLoad(...lastLoad); });
 }
 function setLoad(p, t, s) {
   lastLoad = [p, t, s];
+  if (WAIT) { WAIT.p = p; waitPaint(); }
   const bar = $('#bar'); if (!bar) return;
   const C2 = 2 * Math.PI * 52; bar.style.strokeDasharray = C2; bar.style.strokeDashoffset = C2 * (1 - p);
   $('#pct').textContent = Math.round(p * 100) + '%';
@@ -390,7 +401,9 @@ function errText(e) {
 async function begin(user, opts) {
   S = load(user);
   if (window.RHA) window.RHA.setChess(user);
+  waitStart(user);
   loadingScreen();
+  wasmBlob(); // start downloading the engine while the games download
   try {
     const got = await fetchRecent(user, WANT, n => setLoad(0.02, L('Скачиваю партии…', 'Downloading games…'), L(`Нашёл партий в рапид: ${n}`, `Rapid games found: ${n}`)));
     const list = got.list; S.allTc = got.all;
@@ -402,6 +415,7 @@ async function begin(user, opts) {
     await runAnalysis(list);
   } catch (e) {
     const m = errText(e);
+    WAIT = null;
     if (Object.keys(S.games).length >= ((opts && opts.update) ? 1 : 5)) { if (!S.baseline) S.baseline = { at: Date.now(), ids: Object.keys(S.games) }; save(); home(m); return; }
     startScreen(m);
   }
@@ -438,9 +452,11 @@ async function beginPGN(text) {
   const user = Object.keys(names).sort((a, b) => names[b] - names[a])[0];
   if (!user) return startScreen(L('В файле не нашлось партий.', 'No games found in the file.'));
   S = load(user);
+  waitStart(null);
   loadingScreen();
+  wasmBlob();
   const list = games.map(pgn => ({ pgn })).reverse().slice(0, WANT);
-  try { await runAnalysis(list); } catch (e) { startScreen(L('Не получилось разобрать файл: ', 'Could not read the file: ') + e.message); }
+  try { await runAnalysis(list); } catch (e) { WAIT = null; startScreen(L('Не получилось разобрать файл: ', 'Could not read the file: ') + e.message); }
 }
 
 async function runAnalysis(list, noHome) {
@@ -450,6 +466,7 @@ async function runAnalysis(list, noHome) {
     S.pending = true;
     await analyseList(fresh, (gi, gn, done, total, msPer) => {
       const left = Math.max(0, Math.round(((total - done) * msPer) / 1000));
+      if (WAIT) { WAIT.left = left; WAIT.gi = gi + 1; WAIT.gn = gn; }
       setLoad(0.03 + 0.97 * done / total, L(`Разбираю партию ${gi + 1} из ${gn}`, `Analysing game ${gi + 1} of ${gn}`),
         left > 75 ? L(`Осталось около ${Math.round(left / 60)} мин.`, `About ${Math.round(left / 60)} min left`) : L(`Осталось около ${left} сек.`, `About ${left} s left`));
     });
@@ -458,7 +475,11 @@ async function runAnalysis(list, noHome) {
   refreshSummaries();
   if (!S.baseline) S.baseline = { at: Date.now(), ids: Object.keys(S.games) };
   save();
-  if (!noHome) home();
+  if (noHome) return;
+  // solving a puzzle while waiting: don't pull the player out of it, the strip on top turns into a button
+  if (WAIT && WAIT.tok && WAIT.tok === cardToken) { WAIT.done = true; waitPaint(true); return; }
+  WAIT = null;
+  home();
 }
 
 // ---------------- lesson pool ----------------
@@ -1128,7 +1149,7 @@ async function runPuzzle(P) {
   const alive = () => token === cardToken && $('#msg');
   shell(`
   <header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
-    <div class="dots" aria-label="${L(`Позиция ${P.idx + 1} из ${P.total}`, `Position ${P.idx + 1} of ${P.total}`)}">${Array.from({ length: P.total }, (_, i) => `<span class="${i < P.idx ? 'on' : i === P.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
+    ${P.topHtml ? P.topHtml() : `<div class="dots" aria-label="${L(`Позиция ${P.idx + 1} из ${P.total}`, `Position ${P.idx + 1} of ${P.total}`)}">${Array.from({ length: P.total }, (_, i) => `<span class="${i < P.idx ? 'on' : i === P.idx ? 'cur' : ''}"></span>`).join('')}</div>`}</header>
   <section class="band lesson">
     ${P.ruleTop ? ruleHero(P.ruleTop, true) : ''}
     <div class="lesson-head">${P.pills}</div>
@@ -1163,7 +1184,7 @@ async function runPuzzle(P) {
   async function startStep() {
     st.busy = true; buttons(false); st.tries = 0; st.hintStage = 0; st.hintHl = null;
     try {
-      await eng.ready;
+      if (!P.noEngine) await eng.ready;
       const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
       if (P.solution) { st.best = P.solution[st.step * 2]; }
       else if (st.step > 0 && onPv) { st.best = st.pv[st.played.length]; }
@@ -1258,7 +1279,7 @@ async function runPuzzle(P) {
     if (!good) {
       const ch = new Chess(st.fen); ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' });
       if (ch.isCheckmate()) good = true;
-      else if (P.solution || st.bestWp != null) {
+      else if (!P.noEngine && (P.solution || st.bestWp != null)) {
         st.busy = true; say(L('Проверяю ход…', 'Checking your move…'));
         try { const r = await eng.analyse(ch.fen(), { nodes: 120000, multipv: 1, token }); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && wp >= st.bestWp - 4;
           if (!good && r.lines[0] && r.lines[0].pv[0]) { const rs = C.uciToSan(ch.fen(), r.lines[0].pv[0]); if (rs) refute = rs; refPv = r.lines[0].pv.slice(0, 12); refMate = r.lines[0].mate; refS = whiteScore(ch.fen(), r.lines[0]); } } catch (err) {}
@@ -1416,11 +1437,11 @@ async function runPuzzle(P) {
   async function finish() {
     st.done = true; buttons(false); stepbar();
     if ($('#hint')) $('#hint').parentElement.style.display = 'none'; // nothing left to hint: give the space to the explanation
-    if (!st.lines0) { try { const r = await eng.analyse(P.fen, { nodes: 200000, multipv: 2, token }); st.lines0 = r.lines; } catch (err) {} }
+    if (!st.lines0 && !P.noEngine) { try { const r = await eng.analyse(P.fen, { nodes: 200000, multipv: 2, token }); st.lines0 = r.lines; } catch (err) {} }
     if (!alive()) return;
     const first = st.firstOk && !st.hint;
     const note = P.onDone(st.firstOk, first);
-    const lines = st.lines0 || (P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
+    const lines = st.lines0 || (P.noEngine && P.solution ? [{ cp: null, mate: P.mateIn || null, pv: P.solution }] : P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
     const bestSan = lines && lines[0] ? C.uciToSan(P.fen, lines[0].pv[0]) : '';
     const why = st.lines0 ? C.whyBest(P.fen, st.lines0, P.whyCtx || {}) : [];
     const pi = lines && lines[0] ? C.puzzleInfo(P.fen, lines[0].pv, lines[0].mate, P.whyCtx && P.whyCtx.prevFen, P.prev) : null;
@@ -1429,7 +1450,7 @@ async function runPuzzle(P) {
     const phone = document.body.classList.contains('focus') && matchMedia('(max-width:700px)').matches;
     const hint2 = phone ? '' : `<p class="muted small">${L('Доска свободна: ходи сам за обе стороны, ◀ ▶ — шаг по линии, под доской — оценка Stockfish.', 'The board is free: move for both sides, ◀ ▶ step through the line, Stockfish evaluates live.')}</p>`;
     const moreHTML = `<details class="more"><summary>${L('Подробнее', 'More')}</summary>
-        ${lines && lines[0] ? detailHTML(lines[0]) : ''}
+        ${lines && lines[0] && !P.noEngine ? detailHTML(lines[0]) : ''}
         ${why.length ? `<ul class="whyl">${why.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
         ${pi ? `<p class="muted small">${L('Тема', 'Theme')}: <b>${esc(C.motifName(pi.motif))}</b></p>` : ''}
         ${P.extraHtml ? P.extraHtml() : ''}
@@ -1443,16 +1464,16 @@ async function runPuzzle(P) {
       <p class="verdict">${first ? '✅ ' : ''}${P.oppView ? L('Сильнейший ход соперника', "Opponent's strongest move") : L('Лучший ход', 'Best move')}: <b>${esc(SN(bestSan))}</b></p>
       ${lines && lines[0] ? resultHTML(lines[0]) : ''}
       <button class="btn big" id="next">${P.nextLabel}</button>
-      ${phone ? `<button class="btn ghost xpbtn" id="xpo">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button>` : ''}
+      ${phone && !P.noEngine ? `<button class="btn ghost xpbtn" id="xpo">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button>` : ''}
       ${moreHTML}</div>`;
     rerender = null;
     $('#next').onclick = () => P.onNext();
-    if (lines && lines[0] && lines[0].pv) setBar(whiteScore(P.fen, lines[0]), P.flip);
+    if (lines && lines[0] && lines[0].pv && !P.noEngine) setBar(whiteScore(P.fen, lines[0]), P.flip);
     // the board turns into a free analysis board: continue the game yourself, step the best line, live Stockfish
     const solved = !st.shown && st.played.length;
     const xline = solved ? st.played.slice() : (lines && lines[0] ? lines[0].pv.slice(0, 10) : st.played.slice());
     const openXp = () => xpOpen({ fen: P.fen, flip: P.flip, me: new Chess(P.fen).turn(), lastMove: P.prev, line: xline, at: solved ? st.played.length : 0 });
-    if (!phone) openXp();
+    if (!phone && !P.noEngine) openXp();
     else if ($('#xpo')) $('#xpo').onclick = () => {
       if (XP) { xpClose(); $('#xpo').textContent = '🔍 ' + L('Разобрать на доске', 'Explore on the board'); return; }
       openXp(); $('#xpo').textContent = '✕ ' + L('Закрыть разбор', 'Close');
@@ -1551,11 +1572,12 @@ function myElo() {
   const p = C.parseGame({ pgn: g.pgn, url: g.url, time_class: g.tc, end_time: g.end / 1000 }, S.user);
   return p && p.myElo;
 }
-async function fetchPuzzle(theme, target, skip) {
+async function fetchPuzzle(theme, target, skip, tries) {
   // lichess levels are relative to ~1500 for a guest: pick the closest level, then keep puzzles near the target rating
   const lv = PZ_LEVELS.slice().sort((x, y) => Math.abs(1500 + x[1] - target) - Math.abs(1500 + y[1] - target))[0][0];
   let best = null;
-  for (let k = 0; k < 7; k++) {
+  const n = tries || 7;
+  for (let k = 0; k < n; k++) {
     const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 15000);
     let j;
     try {
@@ -1563,7 +1585,7 @@ async function fetchPuzzle(theme, target, skip) {
       if (r.status === 429) { await sleep(1500); continue; }
       if (!r.ok) throw new Error('puzzles' + r.status);
       j = await r.json();
-    } catch (err) { if (k >= 2 && !best) throw err; continue; } finally { clearTimeout(tm); }
+    } catch (err) { if (k >= Math.min(2, n - 1) && !best) throw err; continue; } finally { clearTimeout(tm); }
     if ((S.seenPz || []).includes(j.puzzle.id) || (skip || []).includes(j.puzzle.id)) continue;
     const ch = new Chess(); let last = null;
     try { for (const san of j.game.pgn.split(/\s+/).filter(Boolean)) { const mv = ch.move(san); last = mv.from + mv.to + (mv.promotion || ''); } } catch (e) { continue; }
@@ -1604,6 +1626,92 @@ function dailyCard() {
     nextLabel: D.idx + 1 < D.items.length ? L('Дальше', 'Next') : L('Готово', 'Done'),
     onNext: () => { D.idx++; save(); D.idx < D.items.length ? dailyCard() : finish(); },
   });
+}
+
+// ---------------- puzzles while the first analysis runs ----------------
+// The first analysis takes a few minutes (Stockfish runs in the browser). Instead of a ring to stare at,
+// the player solves lichess puzzles near their rating, and a strip on top shows the real progress.
+// These puzzles never use the engine, so the analysis runs exactly as before: same results, no slowdown.
+const WAIT_THEMES = ['fork', 'hangingPiece', 'pin', 'mateIn2', 'discoveredAttack', 'skewer', 'mateIn1', 'capturingDefender'];
+const PZ_SECONDS = 40; // about how long one puzzle takes
+function waitStart(user) {
+  const W = WAIT = { q: [], seen: [], solved: 0, ti: 0, fails: 0, done: false, tok: null, auto: false, t0: Date.now(), target: 1500, left: null, gi: 0, gn: 0, p: 0, busy: false, painted: 0 };
+  (async () => {
+    if (user) {
+      const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 2500);
+      try {
+        const r = await fetch(`https://api.chess.com/pub/player/${encodeURIComponent(user.toLowerCase())}/stats`, { signal: ac.signal });
+        if (r.ok) {
+          const j = await r.json();
+          const e = ['chess_rapid', 'chess_blitz', 'chess_daily', 'chess_bullet'].map(k => j[k] && j[k].last && j[k].last.rating).find(Boolean);
+          if (e) W.target = Math.max(900, Math.min(2400, Math.round((e + 150) / 50) * 50));
+        }
+      } catch (e) {} finally { clearTimeout(tm); }
+    }
+    waitFill();
+  })();
+}
+async function waitFill() {
+  const W = WAIT; if (!W || W.busy || W.done) return;
+  W.busy = true;
+  try {
+    while (WAIT === W && !W.done && W.q.length < 2 && W.fails < 5) {
+      const th = WAIT_THEMES[W.ti++ % WAIT_THEMES.length];
+      let pz = null; try { pz = await fetchPuzzle(th, W.target, W.seen, 3); } catch (e) {}
+      if (WAIT !== W) return;
+      if (pz && !W.seen.includes(pz.id)) { W.seen.push(pz.id); W.q.push(pz); waitArrived(); } else W.fails++;
+    }
+  } finally { W.busy = false; }
+}
+function waitArrived() {
+  const W = WAIT; if (!W || W.done) return;
+  // the first puzzle opens by itself (after a moment on the loading card); later the button on the card does it
+  if (!W.auto && $('.loadcard')) { W.auto = true; return void setTimeout(() => { if (WAIT === W && !W.done && $('.loadcard')) waitCard(); }, Math.max(0, 2000 - (Date.now() - W.t0))); }
+  waitPaint(true);
+}
+function waitBarHTML() {
+  const W = WAIT; if (!W) return '';
+  if (W.done) return `<button class="btn wdone" id="wdone">✓ ${L('Партии разобраны. Смотреть мои ошибки', 'Games analysed. See my mistakes')} →</button>`;
+  const n = W.left == null ? null : Math.max(1, Math.round(W.left / PZ_SECONDS));
+  const more = W.solved ? L('ещё ', '') : '';
+  const head = n == null ? L('Реши задачи, пока я разбираю твои партии', 'Solve puzzles while I analyse your games')
+    : L(`Реши ${more}${n} ${C.plural(n, 'задачу', 'задачи', 'задач')}, пока я разбираю твои партии`, `Solve ${W.solved ? n + ' more' : n} ${n === 1 ? 'puzzle' : 'puzzles'} while I analyse your games`);
+  const sub = W.gn ? L(`Партия ${W.gi} из ${W.gn}`, `Game ${W.gi} of ${W.gn}`) : L('Скачиваю партии…', 'Downloading games…');
+  const tm = W.left == null ? '' : ' · ' + (W.left > 75 ? L(`~${Math.round(W.left / 60)} мин`, `~${Math.round(W.left / 60)} min`) : L(`~${W.left} сек`, `~${W.left} s`));
+  const sv = W.solved ? ' · ' + L(`решено ${W.solved}`, `${W.solved} solved`) : '';
+  return `<b class="wh">🧩 ${head}</b><span class="wtrack"><span class="wfill" style="width:${Math.round(W.p * 100)}%"></span></span><small class="ws">${sub}${tm}${sv}</small>`;
+}
+function waitPaint(now) {
+  const W = WAIT; if (!W) return;
+  const t = Date.now(); if (!now && t - W.painted < 300) return; W.painted = t; // progress ticks come fast; 3 repaints a second are enough
+  const b = $('#wbar'); if (b) { b.innerHTML = waitBarHTML(); if ($('#wdone')) $('#wdone').onclick = () => waitEnd(true); }
+  if (W.done && W.tok === cardToken && $('#next')) $('#next').textContent = L('Смотреть мои ошибки →', 'See my mistakes →');
+  const g = $('#wgo');
+  if (g && !W.done && W.q.length && !$('#wgob')) { g.innerHTML = `<button class="btn big" id="wgob">🧩 ${L('Решать задачи, пока жду', 'Solve puzzles while I wait')}</button>`; $('#wgob').onclick = waitCard; }
+}
+function waitEnd(goHome) { WAIT = null; if (goHome) home(); }
+function waitCard() {
+  const W = WAIT; if (!W) return home();
+  if (W.done) return waitEnd(true);
+  const pz = W.q.shift();
+  if (!pz) { loadingScreen(); setLoad(...lastLoad); waitFill(); return; }
+  waitFill();
+  const flip = new Chess(pz.fen).turn() === 'b';
+  const mt = (pz.themes || []).map(t => /^mateIn(\d)$/.exec(t)).find(Boolean);
+  runPuzzle({
+    key: pz.id, fen: pz.fen, flip, prev: pz.prev, solution: pz.solution, steps: Math.ceil(pz.solution.length / 2), total: 1, idx: 0,
+    noEngine: true, mateIn: mt ? +mt[1] : null,
+    topHtml: () => `<div id="wbar" class="wbar" role="status">${waitBarHTML()}</div>`,
+    pills: `<span class="pill">${esc((THEME_NAME()[pz.theme] || pz.theme))}</span>${pz.rating ? `<span class="pill soft">${pz.rating}</span>` : ''}`,
+    sub: L(`Соперник сыграл <b>${esc(SN(pz.prevSan))}</b>.`, `Opponent played <b>${esc(pz.prevSan)}</b>.`),
+    extraHtml: () => `<p class="muted small">${L('Задача из открытой базы lichess.org (CC0).', 'Puzzle from the open lichess.org database (CC0).')} <a href="https://lichess.org/training/${encodeURIComponent(pz.id)}" target="_blank" rel="noopener">lichess.org/training/${esc(pz.id)}</a></p>`,
+    onDone: () => { if (WAIT === W) { W.solved++; waitPaint(true); } S.seenPz = (S.seenPz || []).concat(pz.id).slice(-400); save(); return ''; },
+    get nextLabel() { return !WAIT || WAIT.done ? L('Смотреть мои ошибки →', 'See my mistakes →') : L('Следующая задача', 'Next puzzle'); },
+    onNext: () => (!WAIT || WAIT.done ? waitEnd(true) : waitCard()),
+    onBack: () => { if (!WAIT || WAIT.done) return waitEnd(true); loadingScreen(); setLoad(...lastLoad); waitPaint(true); },
+  });
+  W.tok = cardToken;
+  waitPaint(true);
 }
 
 // ---------------- streak (days in a row with any practice) ----------------
