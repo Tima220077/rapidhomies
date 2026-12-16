@@ -1407,7 +1407,7 @@ async function runPuzzle(P) {
   const eng = { get ready() { return getEngine().ready; }, analyse: (f, o) => getEngine().analyse(f, o) };
   // Limits for what a person waits on. A puzzle with a known solution never waits for the engine at all;
   // otherwise a search stops after `ms`, and if the engine is still starting or busy, the screen goes on without it.
-  const QUICK = { ready: 3000, step0: 1200, reply: 700, check: 900, finish: 1200, slack: 1500 };
+  const QUICK = { ready: 3000, step0: 1500, reply: 1000, check: 1500, finish: 1500, slack: 1500 };
   const quickAnalyse = (f, o, ms) => within(eng.analyse(f, Object.assign({ token, ms }, o)), ms + QUICK.slack, { lines: [], late: true });
   let engUp = false; // a wrong move is explained with the engine only once it is up; nobody waits for it to start
   if (!P.noEngine) getEngine().ready.then(() => { engUp = true; }, () => {}); // warm up in the background
