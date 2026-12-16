@@ -1,5 +1,5 @@
 /* rapidhomies service worker: makes the site installable, opens fast offline-tolerant, shows reminders. */
-const CACHE = 'rh-v37';
+const CACHE = 'rh-v38.3';
 const SHELL = ['/', '/index.html', '/chess.js', '/pieces.css', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 // Firebase Cloud Messaging: only when the site is configured.
