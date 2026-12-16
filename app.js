@@ -2219,9 +2219,7 @@ function openingsHome() {
     <input id="ofind" placeholder="${L('Найти любой дебют: sicilian najdorf, kings indian, B90, alien…', 'Find any opening: sicilian najdorf, kings indian, B90, alien…')}" autocomplete="off" value="${esc(OQUERY)}">
     <div class="olist" id="oall"></div>
   </div></section>
-  ${(() => { const a = Object.values(opAll()); if (!a.length) return ''; const due = opDue(); return `<section class="band"><div class="card ${due.length ? 'focus' : ''}"><h2 class="h">${L('Повторение', 'Review')}</h2>
-    <p class="muted small">${L(`Выучено линий: ${a.length} · на сегодня: ${due.length}`, `Lines learned: ${a.length} · due today: ${due.length}`)}</p>
-    <div class="olist">${(due.length ? due : a.map(v => ({ ...v, k: opKey(v.moves, v.color) })).sort((x, y) => x.due - y.due).slice(0, 4)).map(v => `<button class="orow" data-rev="${esc(v.k)}"><span class="oname"><b>${esc(v.name)}</b><small>${v.color === 'w' ? L('белыми', 'White') : L('чёрными', 'Black')} · ${v.due <= opDay() ? L('пора повторить', 'due now') : L(`через ${v.due - opDay()} дн.`, `in ${v.due - opDay()} d`)}</small></span></button>`).join('')}</div></div></section>`; })()}
+  <section class="band" id="repc"></section>
   <section class="band"><h2 class="h">${L('Чаще всего играешь белыми', 'Most played as White')}</h2><div class="olist">${list(st.white, 'w')}</div></section>
   <section class="band"><h2 class="h">${L('Чаще всего играешь чёрными', 'Most played as Black')}</h2><div class="olist">${list(st.black, 'b')}</div></section>
   ${weak.length ? `<section class="band"><h2 class="h">${L('Где ты чаще проигрываешь', 'Where you lose most')}</h2><div class="olist">${weak.map(e => row(e, e.color)).join('')}</div></section>` : ''}
@@ -2248,9 +2246,9 @@ function openingsHome() {
   };
   const famRow = f => `<button class="orow" data-fam="${esc(f.name)}"><span class="oname"><b>${esc(f.name)}</b><small>${esc(f.eco)} · ${f.lines.length} ${L(C.plural(f.lines.length, 'вариант', 'варианта', 'вариантов'), f.lines.length === 1 ? 'variation' : 'variations')}</small></span></button>`;
   fill(OQUERY);
+  repCoursesFill();
   $('#ofind').oninput = e => fill(e.target.value);
   app.onclick = e => {
-    const rv = e.target.closest('[data-rev]'); if (rv) { const v = opAll()[rv.dataset.rev]; if (v) course(v.fam, v.color, v.moves, 3); return; }
     const b = e.target.closest('[data-fam]'); if (!b || !$('#ofind')) return;
     const fam = b.dataset.fam; if (!T.fam.get(fam)) return;
     const line = b.dataset.line != null ? T.lines[+b.dataset.line] : null;
@@ -2368,7 +2366,20 @@ function trainer(famName, color, startFen, startLine) {
     st.fen = ch.fen(); st.last = st.hist.length ? st.hist[st.hist.length - 1].u : null;
   };
   reset();
-  const rawBook = fen => { const n = T.nodes.get(pkey(fen)); return n ? [...n.next.entries()].sort((a, b) => b[1].lines - a[1].lines).map(([u, c]) => ({ u, san: c.san, lines: c.lines })) : []; };
+  // book moves: the named lines (lichess chess-openings) + the Performance book, which goes much deeper; order = how often it is played
+  const RB = new Map();
+  const rawBook = fen => {
+    const k = pkey(fen); if (RB.has(k)) return RB.get(k);
+    const n = T.nodes.get(k); const named = n ? [...n.next.entries()].sort((a, b) => b[1].lines - a[1].lines).map(([u, c]) => ({ u, san: c.san, lines: c.lines })) : [];
+    const pg = pgMoves(fen).filter(b => b.sh >= 0.02);
+    let out = named;
+    if (pg.length) {
+      const ch = new Chess(fen);
+      out = pg.map(b => { const x = named.find(y => y.u === b.u); let san = x && x.san; if (!san) { const m = mkU(ch, b.u); san = m.san; ch.undo(); } return { u: b.u, san, lines: Math.max(1, Math.round(b.sh * 100)) }; });
+      for (const x of named) if (!out.some(o => o.u === x.u)) out.push({ u: x.u, san: x.san, lines: 1 });
+    }
+    RB.set(k, out); return out;
+  };
   const bookAt = fen => tagBook(rawBook(fen), BOOKEVAL.get(pkey(fen)));
   const nameAt = () => { const ch = new Chess(st.base); let nm = null; for (const h of st.hist) { mk(ch, h.u); const x = T.named.get(pkey(ch.fen())); if (x) nm = x; } return nm; };
   // what each book move leads to: the first named position down that branch
@@ -2422,11 +2433,11 @@ function trainer(famName, color, startFen, startLine) {
         <button class="tab ${st.mode === 'drill' ? 'on' : ''}" data-mode="drill">${L('Тренировка', 'Drill')}</button>
         <button class="tab ${st.mode === 'watch' ? 'on' : ''}" data-mode="watch">${L('Варианты', 'Lines')}</button>
       </div>
-      ${startFen ? '' : `<button class="btn learnbtn" id="olearn">🎓 ${L('Выучить эту линию', 'Learn this line')}</button>`}
+      ${startFen ? '' : `<button class="btn learnbtn" id="olearn">🎓 ${L('Выучить все линии отсюда', 'Learn all lines from here')}</button>`}
       <h2 class="oh">${nm ? esc(nm.name) : esc(famName)} ${nm ? `<small class="muted">${esc(nm.eco)}</small>` : ''}</h2>
       ${custom ? `<p class="note small">${L('Ветки после 6.Nxf7 добавлены вручную. Гамбит некорректен: после 7...e6 или 7...c5 лучше у чёрных. Хорош в блице.', 'Lines after 6.Nxf7 added by hand. Unsound: after 7...e6 or 7...c5 Black is better. Fun in blitz.')}</p>` : ''}
       <p class="mvlist">${moves || '&nbsp;'}</p>
-      <div class="play"><div id="bd">${boardHTML(st.fen, { flip: st.color === 'b', hl })}</div>
+      <div class="play"><div class="pcol"><div class="bwrap"><div id="bd">${boardHTML(st.fen, { flip: st.color === 'b', hl })}</div></div></div>
         <div class="side">
           <div id="msg" class="msg ${cls || ''}" role="status" aria-live="polite">${msg || defaultMsg(book, myTurn, turn)}</div>
           ${st.mode !== 'watch' && book.length ? `<div class="chips" style="margin-top:10px">${chipsHTML(book, myTurn)}</div><p class="muted small">${L('+ лучше белым · − лучше чёрным', '+ White better · − Black better')}</p>` : ''}
@@ -2443,7 +2454,7 @@ function trainer(famName, color, startFen, startLine) {
     if (keep) window.scrollTo(0, y);
     navWire();
     $('#oback').onclick = () => openingsHome();
-    if ($('#olearn')) $('#olearn').onclick = () => { st.watch = null; st.dtok = null; course(famName, st.color, courseLine(st.hist.length > rootMoves.length ? st.hist.map(h => h.u) : rootMoves, famName)); };
+    if ($('#olearn')) $('#olearn').onclick = () => { st.watch = null; st.dtok = null; rep(famName, st.color, st.hist.length > rootMoves.length ? st.hist.map(h => h.u) : rootMoves.slice()); };
     $('#swc').onclick = () => { st.color = st.color === 'w' ? 'b' : 'w'; st.sel = null; st.watch = null; if (st.mode === 'drill') { reset(); render(); drillStep(); } else render(); };
     for (const t of document.querySelectorAll('.tab')) t.onclick = () => {
       const from = st.mode; st.mode = t.dataset.mode; st.sel = null;
@@ -2494,7 +2505,7 @@ function trainer(famName, color, startFen, startLine) {
     };
   }
   function defaultMsg(book, myTurn, turn) {
-    if (!book.length) return L('Теория закончилась. Дальше: развитие, центр, король в безопасности.', 'End of the book. Now: develop, centre, king safety.');
+    if (!book.length) return L(`Книга закончилась на ${Math.ceil(st.hist.length / 2)}-м ходу. «🎓 Выучить» продолжит линию ходами Stockfish.`, `The book ends at move ${Math.ceil(st.hist.length / 2)}. «🎓 Learn» continues the line with Stockfish moves.`);
     if (st.mode === 'drill') return myTurn ? L('Твой ход по теории.', 'Your book move.') : L('Соперник думает…', 'Opponent is thinking…');
     if (st.mode === 'watch') return L('Выбери вариант.', 'Pick a line.');
     return L(`Ход ${turn === 'w' ? 'белых' : 'чёрных'}. Главный ход подсвечен.`, `${turn === 'w' ? 'White' : 'Black'} to move. Main move highlighted.`);
@@ -2590,136 +2601,543 @@ function trainer(famName, color, startFen, startLine) {
   evalChips();
 }
 
-// ---------------- opening course: learn a line → recall it → spaced repetition ----------------
-// 3 stages, the way a coach teaches a line: 1) see + copy (arrow shows your move), 2) from memory,
-// 3) the line returns for review after 1, 3, 7, 14, 30 days (a mistake sends it back to day 1).
-const OPK = 'coach:op';
-const OP_DAYS = [1, 3, 7, 14, 30];
-const opAll = () => LS.get(OPK, {});
-const opKey = (moves, color) => color + ':' + moves.join(' ');
-const opDay = () => Math.floor(Date.now() / 864e5);
-function opDue() { const a = opAll(), t = opDay(); return Object.entries(a).map(([k, v]) => ({ k, ...v })).filter(v => v.due <= t).sort((x, y) => x.due - y.due); }
-function opSave(moves, color, name, fam, perfect) {
-  const a = opAll(), k = opKey(moves, color), o = a[k] || { box: -1 };
-  o.box = perfect ? Math.min(OP_DAYS.length - 1, o.box + 1) : 0;
-  o.due = opDay() + OP_DAYS[o.box]; o.moves = moves; o.color = color; o.name = name; o.fam = fam; o.n = (o.n || 0) + 1;
-  a[k] = o; LS.set(OPK, a); return o;
+// ---------------- opening book: Performance.bin (Polyglot), loaded only for the openings section ----------------
+// The lichess opening explorer now needs a login token, so the book ships with the site (book/rep.bin, ~480 KB):
+// 781 Polyglot Zobrist keys, then the book entries (key, move, weight), sorted by key.
+let PG = null, PGP = null;
+function pgLoad() {
+  if (PG) return Promise.resolve(PG);
+  return PGP || (PGP = fetch('book/rep.bin').then(r => { if (!r.ok) throw new Error('book ' + r.status); return r.arrayBuffer(); }).then(b => {
+    const dv = new DataView(b); const R = new Array(781);
+    for (let i = 0; i < 781; i++) R[i] = dv.getBigUint64(i * 8);
+    PG = { dv, off: 781 * 8, n: Math.floor((b.byteLength - 781 * 8) / 16), R };
+    return PG;
+  }).catch(e => { PGP = null; throw e; }));
 }
-// main line of an opening: its named moves, then the most-played book move, up to 7 moves each
-// main lines of popular openings (hand-checked: every move legal, passes through the lichess family line)
-const MAINLINE = {"Italian Game": "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6 e1g1 e8g8", "Ruy Lopez": "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6", "Sicilian Defense": "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6", "French Defense": "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5 f8e7 e4e5 f6d7", "Caro-Kann Defense": "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4 h7h6", "Scandinavian Defense": "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c8f5", "Queen's Gambit Declined": "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 h7h6", "Queen's Gambit Accepted": "d2d4 d7d5 c2c4 d5c4 g1f3 g8f6 e2e3 e7e6 f1c4 c7c5 e1g1 a7a6", "Slav Defense": "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5", "King's Indian Defense": "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5", "Nimzo-Indian Defense": "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5 g1f3 c7c5", "English Opening": "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5", "Scotch Game": "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6 b7c6 e4e5 d8e7", "Petrov's Defense": "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5 f1d3", "Pirc Defense": "e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f1e2 e8g8 e1g1", "Alekhine Defense": "e2e4 g8f6 e4e5 f6d5 d2d4 d7d6 g1f3 c8g4 f1e2 e7e6", "Dutch Defense": "d2d4 f7f5 g2g3 g8f6 f1g2 e7e6 g1f3 f8e7 e1g1 e8g8 c2c4 d7d6", "Grünfeld Defense": "d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5 e2e4 d5c3 b2c3 f8g7", "Vienna Game": "e2e4 e7e5 b1c3 g8f6 f2f4 d7d5 f4e5 f6e4 g1f3", "King's Gambit": "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 h2h4 g5g4 f3e5", "Four Knights Game": "e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 f1b5 f8b4 e1g1 e8g8 d2d3 d7d6", "Philidor Defense": "e2e4 e7e5 g1f3 d7d6 d2d4 g8f6 b1c3 b8d7 f1c4 f8e7 e1g1 e8g8", "Queen's Pawn Game": "d2d4 d7d5 g1f3 g8f6 c1f4 e7e6 e2e3 c7c5 c2c3 b8c6", "Modern Defense": "e2e4 g7g6 d2d4 f8g7 b1c3 d7d6 c1e3 a7a6 d1d2 b7b5", "Catalan Opening": "d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7 g1f3 e8g8 e1g1 d5c4"};
-function courseLine(start, fam) {
-  const ml = MAINLINE[fam] ? MAINLINE[fam].split(' ') : null, cur = start.join(' ');
-  if (ml && ml.join(' ').startsWith(cur) && ml.length > start.length) return ml;
-  const cap = start.length + 6;
-  const T = openingTree(); const ch = new Chess(); const out = [];
-  for (const u of start) { try { ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); out.push(u); } catch (e) { break; } }
-  while (out.length < Math.min(14, cap)) {
-    const n = T.nodes.get(pkey(ch.fen())); if (!n || !n.next.size) break;
-    const [u] = [...n.next.entries()].sort((a, b) => b[1].lines - a[1].lines)[0];
-    ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); out.push(u);
+const sqName = i => FILES[i & 7] + ((i >> 3) + 1);
+function pgKey(fen) {
+  const R = PG.R; const [pl, turn, cas, ep] = fen.split(' ');
+  const grid = {}; let h = 0n, rank = 7, file = 0;
+  for (const c of pl) {
+    if (c === '/') { rank--; file = 0; continue; }
+    if (c >= '1' && c <= '8') { file += +c; continue; }
+    const t = 'pnbrqk'.indexOf(c.toLowerCase()), white = c !== c.toLowerCase();
+    h ^= R[64 * (t * 2 + (white ? 1 : 0)) + 8 * rank + file]; grid[FILES[file] + (rank + 1)] = c; file++;
   }
+  if (cas.includes('K')) h ^= R[768]; if (cas.includes('Q')) h ^= R[769];
+  if (cas.includes('k')) h ^= R[770]; if (cas.includes('q')) h ^= R[771];
+  if (ep && ep !== '-') { // only when a pawn of the side to move stands next to the passed pawn
+    const f = ep.charCodeAt(0) - 97, pr = turn === 'w' ? 5 : 4, want = turn === 'w' ? 'P' : 'p';
+    if ((f > 0 && grid[FILES[f - 1] + pr] === want) || (f < 7 && grid[FILES[f + 1] + pr] === want)) h ^= R[772 + f];
+  }
+  if (turn === 'w') h ^= R[780];
+  return h;
+}
+const PGC = new Map();
+// book moves here: [{u, w, sh}] (sh = share of the book's weight at this position), best first
+function pgMoves(fen) {
+  if (!PG) return [];
+  const pk = pkey(fen); if (PGC.has(pk)) return PGC.get(pk);
+  const h = pgKey(fen); const { dv, off, n } = PG;
+  let lo = 0, hi = n;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (dv.getBigUint64(off + m * 16) < h) lo = m + 1; else hi = m; }
+  const out = []; let ch = null, legal = null;
+  for (let i = lo; i < n && dv.getBigUint64(off + i * 16) === h; i++) {
+    if (!ch) { ch = new Chess(fen); legal = new Set(ch.moves({ verbose: true }).map(m => m.from + m.to + (m.promotion || ''))); }
+    const mv = dv.getUint16(off + i * 16 + 8), w = dv.getUint16(off + i * 16 + 10);
+    let u = sqName((mv >> 6) & 63) + sqName(mv & 63) + ((mv >> 12) & 7 ? ' nbrq'[(mv >> 12) & 7] : '');
+    const pc = ch.get(u.slice(0, 2));
+    if (pc && pc.type === 'k') u = { e1h1: 'e1g1', e1a1: 'e1c1', e8h8: 'e8g8', e8a8: 'e8c8' }[u] || u; // castling is stored as "king takes rook"
+    if (legal.has(u) && w > 0) out.push({ u, w });
+  }
+  const tot = out.reduce((a, b) => a + b.w, 0) || 1;
+  const res = out.sort((a, b) => b.w - a.w).map(x => ({ u: x.u, w: x.w, sh: x.w / tot }));
+  PGC.set(pk, res);
+  return res;
+}
+
+// ---------------- why a move is played: concrete facts read from the board (no general advice) ----------------
+const PV = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+const cap1 = s => s.charAt(0).toUpperCase() + s.slice(1);
+const GEN_RU = { p: 'пешки', n: 'коня', b: 'слона', r: 'ладьи', q: 'ферзя', k: 'короля' };
+function whyMove(fen, u, prevU) {
+  const B = new Chess(fen); const me = B.turn(), op = me === 'w' ? 'b' : 'w';
+  const A = new Chess(fen); let mv;
+  try { mv = A.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); } catch (e) { return []; }
+  const nm = t => C.NAME_NOM[t], ac = t => C.NAME_ACC[t];
+  const to = mv.to, pc = mv.piece;
+  const first = [], more = [];
+  const all = sqs => { const r = []; for (const f of FILES) for (let k = 1; k <= 8; k++) { const s = f + k; const p = A.get(s); if (p && sqs(p, s)) r.push([s, p]); } return r; };
+  const hits = s => A.attackers(s, me).includes(to);
+  if (mv.flags.includes('k') || mv.flags.includes('q')) {
+    const r = me === 'w' ? '1' : '8';
+    first.push(L(`Рокировка: король уходит на ${to}, ладья встаёт на ${(mv.flags.includes('k') ? 'f' : 'd') + r}.`, `Castles: king to ${to}, rook to ${(mv.flags.includes('k') ? 'f' : 'd') + r}.`));
+  } else if (mv.captured) {
+    first.push(prevU && prevU.slice(2, 4) === to ? L(`Отыгрывает ${ac(mv.captured)} на ${to}.`, `Takes back the ${nm(mv.captured)} on ${to}.`) : L(`Берёт ${ac(mv.captured)} ${to}.`, `Takes the ${nm(mv.captured)} on ${to}.`));
+  }
+  if (A.isCheck()) first.push(L('Шах.', 'Check.'));
+  // a pin: the moved piece looks through an enemy piece at a bigger one behind it
+  if ('brq'.includes(pc)) {
+    const dirs = (pc === 'b' ? [[1, 1], [1, -1], [-1, 1], [-1, -1]] : pc === 'r' ? [[1, 0], [-1, 0], [0, 1], [0, -1]] : [[1, 1], [1, -1], [-1, 1], [-1, -1], [1, 0], [-1, 0], [0, 1], [0, -1]]);
+    for (const [df, dr] of dirs) {
+      let f = to.charCodeAt(0) - 97 + df, r = +to[1] + dr, x = null;
+      while (f >= 0 && f < 8 && r >= 1 && r <= 8) {
+        const s = FILES[f] + r, p = A.get(s);
+        if (p) {
+          if (!x) { if (p.color !== op || p.type === 'k') break; x = [s, p]; }
+          else { if (p.color === op && (p.type === 'k' || PV[p.type] > PV[x[1].type])) more.unshift(L(`Связывает ${ac(x[1].type)} ${x[0]}: за ним ${nm(p.type)}.`, `Pins the ${nm(x[1].type)} on ${x[0]} to the ${nm(p.type)}.`)); break; }
+        }
+        f += df; r += dr;
+      }
+    }
+  }
+  // a new attack on something bigger, or on something nobody defends
+  const tg = all((p, s) => p.color === op && p.type !== 'k' && s !== to && hits(s) && !B.attackers(s, me).includes(mv.from) && (PV[p.type] > PV[pc] || !A.attackers(s, op).length)).sort((a, b) => PV[b[1].type] - PV[a[1].type]);
+  if (tg.length) more.push(L(`Нападает на ${ac(tg[0][1].type)} ${tg[0][0]}.`, `Attacks the ${nm(tg[0][1].type)} on ${tg[0][0]}.`));
+  // or presses a piece that holds another one: the knight that defends the pawn
+  if (!tg.length) {
+    for (const [s, p] of all((p, s) => p.color === op && p.type !== 'k' && s !== to && hits(s) && !B.attackers(s, me).includes(mv.from))) {
+      const prot = all((q, t) => q.color === op && t !== s && A.attackers(t, op).includes(s) && A.attackers(t, me).length && A.attackers(t, op).length === 1);
+      if (prot.length) { more.push(L(`Давит на ${ac(p.type)} ${s} — единственного защитника ${GEN_RU[prot[0][1].type]} ${prot[0][0]}.`, `Hits the ${nm(p.type)} on ${s}, the only defender of the ${nm(prot[0][1].type)} on ${prot[0][0]}.`)); break; }
+    }
+  }
+  // the piece was hanging where it stood
+  if (!mv.captured && pc !== 'p' && pc !== 'k') {
+    const at = B.attackers(mv.from, op);
+    if (at.length) { const lsq = at.slice().sort((a, b) => PV[B.get(a).type] - PV[B.get(b).type])[0], low = B.get(lsq).type; if (PV[low] < PV[pc] || B.attackers(mv.from, me).length === 0) more.push(L(`Уводит ${ac(pc)} с ${mv.from} из-под удара ${GEN_RU[low]} ${lsq}.`, `Moves the ${nm(pc)} away from ${mv.from}, where a ${nm(low)} attacked it.`)); }
+  }
+  // now defends a piece that is attacked and had no defender
+  const df = all((p, s) => p.color === me && p.type !== 'k' && s !== to && A.attackers(s, op).length && hits(s) && !B.attackers(s, me).filter(x => x !== mv.from).length);
+  if (df.length) more.push(L(`Защищает ${ac(df[0][1].type)} ${df[0][0]}.`, `Defends the ${nm(df[0][1].type)} on ${df[0][0]}.`));
+  if (pc === 'p' && !mv.captured) {
+    // a pawn move that opens a bishop or the queen
+    let opened = null;
+    try {
+      const fl = A.fen().split(' '); fl[1] = me; fl[3] = '-'; const A2 = new Chess(fl.join(' '));
+      for (const [s, p] of all((p) => p.color === me && (p.type === 'b' || p.type === 'q'))) { const d = A2.moves({ square: s }).length - B.moves({ square: s }).length; if (d >= 2 && (!opened || d > opened[2])) opened = [s, p.type, d]; }
+    } catch (e) {}
+    if (opened) more.push(L(`Открывает дорогу: ${nm(opened[1])} ${opened[0]}.`, `Opens the ${nm(opened[1])} on ${opened[0]}.`));
+    const f = to.charCodeAt(0) - 97, r = +to[1] + (me === 'w' ? 1 : -1);
+    const cs = [f - 1, f + 1].filter(x => x >= 2 && x <= 5 && r >= 3 && r <= 6).map(x => FILES[x] + r);
+    if (cs.length) more.push(L(`Пешка ${to} бьёт ${cs.join(' и ')}.`, `The pawn on ${to} covers ${cs.join(' and ')}.`));
+  }
+  if ((pc === 'n' || pc === 'b') && /[18]/.test(mv.from[1])) {
+    const cs = ['e5', 'd5', 'e4', 'd4', 'c5', 'f5', 'c4', 'f4'].filter(s => s !== to && hits(s) && !(tg.length && tg[0][0] === s)).slice(0, 2);
+    if (cs.length) more.push(L(`${cap1(nm(pc))} с ${to} бьёт ${cs.join(' и ')}.`, `The ${nm(pc)} on ${to} covers ${cs.join(' and ')}.`));
+  }
+  if ((pc === 'r' || pc === 'q') && !mv.captured && mv.from[0] !== to[0]) {
+    let mine = 0, his = 0; for (let k = 1; k <= 8; k++) { const p = A.get(to[0] + k); if (p && p.type === 'p') p.color === me ? mine++ : his++; }
+    if (!mine) more.push(!his ? L(`${cap1(nm(pc))} встаёт на открытую линию ${to[0]}.`, `The ${nm(pc)} takes the open ${to[0]}-file.`) : L(`${cap1(nm(pc))} встаёт на линию ${to[0]}, где нет твоих пешек.`, `The ${nm(pc)} takes the half-open ${to[0]}-file.`));
+  }
+  return first.concat(more).slice(0, 2);
+}
+
+// ---------------- opening courses: full lines + spaced repetition per move ----------------
+// Built the way the paid trainers work:
+//  • Chessable MoveTrainer: each of your moves has its own level: 4 h, 1 d, 3 d, 1 w, 2 w, 1 m, 3 m, 6 m;
+//    a mistake sends that move back to 4 h. In a review the moves that are not due are played for you.
+//  • Chessbook: prepare the replies you will meet; rare ones are left out.
+// Lines run to the end of the book; "Continue the line" lets Stockfish play on.
+const RPK = 'coach:rep';
+const RLV = [0, 4 * 36e5, 864e5, 3 * 864e5, 7 * 864e5, 14 * 864e5, 30 * 864e5, 90 * 864e5, 180 * 864e5];
+const REP_CAP = 12, REP_PMIN = 0.05, REP_SH = 0.12, REP_PLY = 34;
+let REP = null, REPCLOUD = { op: {}, opc: {} };
+function rep0() {
+  if (REP) return REP;
+  REP = LS.get(RPK, null) || {}; REP.courses = REP.courses || {}; REP.cards = REP.cards || {}; REP.ext = REP.ext || {};
+  try { if (window.RHA && window.RHA.op) repMerge(window.RHA.op()); } catch (e) {}
+  return REP;
+}
+const repSave = () => LS.set(RPK, REP);
+const hk = k => (window.RHA && window.RHA.posKey ? window.RHA.posKey('o|' + k) : k);
+const cardFmt = c => [c.lv, Math.round(c.due / 6e4), c.n, c.bad, Math.round(c.t / 6e4)].join('|');
+const cardParse = s => { const a = String(s).split('|').map(Number); return a.length >= 5 && a.every(isFinite) ? { lv: a[0], due: a[1] * 6e4, n: a[2], bad: a[3], t: a[4] * 6e4 } : null; };
+const opMark = (f, k, v) => { try { if (window.RHA && window.RHA.markOp) window.RHA.markOp(f, k, v); } catch (e) {} };
+// the account's copy (another device): newer cards win; courses made elsewhere are added
+function repMerge(d) {
+  if (!d || !REP) { if (d) REPCLOUD = d; return; }
+  REPCLOUD = { op: d.op || {}, opc: d.opc || {} };
+  for (const [k, c] of Object.entries(REP.cards)) { const cl = cardParse(REPCLOUD.op[hk(k)]); if (cl && cl.t > (c.t || 0)) REP.cards[k] = cl; }
+  for (const v of Object.values(REPCLOUD.opc)) { try { const o = JSON.parse(v); if (o && o.c && o.s != null && !REP.courses[o.c + ':' + o.s]) REP.courses[o.c + ':' + o.s] = { fam: o.f, color: o.c, start: o.s ? o.s.split(' ') : [], made: o.m || Date.now() }; } catch (e) {} }
+  repSave();
+}
+window.addEventListener('rh:op', e => { if (REP) repMerge(e.detail); else REPCLOUD = e.detail || REPCLOUD; });
+const cardKey = (color, fen, u) => color + '|' + pkey(fen) + '|' + u;
+function cardGet(k) {
+  const R = rep0(); if (R.cards[k]) return R.cards[k];
+  const cl = cardParse(REPCLOUD.op[hk(k)]); if (cl) { R.cards[k] = cl; return cl; }
+  return null;
+}
+function cardGrade(k, ok) {
+  const c = Object.assign({ lv: 0, n: 0, bad: 0 }, cardGet(k) || {}); const now = Date.now();
+  c.lv = ok ? Math.min(8, (c.lv || 0) + 1) : 1; c.due = now + RLV[c.lv]; c.n++; if (!ok) c.bad++; c.t = now;
+  rep0().cards[k] = c; repSave(); opMark('op', hk(k), cardFmt(c));
+  return c;
+}
+const mkU = (ch, u) => ch.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined });
+function namedNext(fen) {
+  const n = openingTree().nodes.get(pkey(fen)); if (!n) return [];
+  const a = [...n.next.entries()].map(([u, c]) => ({ u, lines: c.lines })); const tot = a.reduce((s, x) => s + x.lines, 0) || 1;
+  return a.sort((x, y) => y.lines - x.lines).map(x => ({ u: x.u, sh: x.lines / tot }));
+}
+// your move: the book's first choice, else the most common named line; replies: the ones you will meet
+function repMine(fen) { const b = pgMoves(fen); if (b.length) return { u: b[0].u, sh: b[0].sh, src: 'book' }; const n = namedNext(fen); return n.length ? { u: n[0].u, sh: n[0].sh, src: 'name' } : null; }
+function repReplies(fen) {
+  const b = pgMoves(fen).filter(x => x.sh >= REP_SH).slice(0, 3);
+  if (b.length) return b.map(x => ({ u: x.u, sh: x.sh, src: 'book' }));
+  return namedNext(fen).filter(x => x.sh >= 0.15).slice(0, 2).map(x => ({ ...x, src: 'name' }));
+}
+const RTREE = new Map();
+function repTree(color, start) {
+  const ck = color + ':' + start.join(' ');
+  if (RTREE.has(ck)) return RTREE.get(ck);
+  const lines = []; const heap = [{ moves: start.slice(), src: start.map(() => 'start'), sh: start.map(() => 1), p: 1 }];
+  while (heap.length && lines.length < REP_CAP) {
+    heap.sort((a, b) => b.p - a.p); const cur = heap.shift();
+    const ch = new Chess(); try { for (const u of cur.moves) mkU(ch, u); } catch (e) { continue; }
+    let end = 'theory';
+    for (;;) {
+      if (cur.moves.length >= REP_PLY) { end = 'cap'; break; }
+      if (ch.isGameOver()) { end = 'over'; break; }
+      const fen = ch.fen();
+      let pick;
+      if (ch.turn() === color) { pick = repMine(fen); if (!pick) break; }
+      else {
+        const r = repReplies(fen); if (!r.length) break;
+        for (const x of r.slice(1)) if (cur.p * x.sh >= REP_PMIN && lines.length + heap.length + 1 < REP_CAP) heap.push({ moves: [...cur.moves, x.u], src: [...cur.src, x.src], sh: [...cur.sh, x.sh], p: cur.p * x.sh });
+        pick = r[0]; cur.p *= r[0].sh;
+      }
+      mkU(ch, pick.u); cur.moves.push(pick.u); cur.src.push(pick.src); cur.sh.push(pick.sh);
+    }
+    lines.push({ id: cur.moves.join(' '), base: cur.moves, src: cur.src, sh: cur.sh, p: cur.p, end });
+  }
+  // tree order for the list: lines that share a start stay together
+  lines.sort((a, b) => (a.id < b.id ? -1 : 1));
+  RTREE.set(ck, lines);
+  return lines;
+}
+// a line with Stockfish's continuation (if any) appended
+function repLine(ck, L0) {
+  const ext = (rep0().ext[ck] || {})[L0.id] || '';
+  if (!ext) return Object.assign({}, L0, { moves: L0.base, srcAll: L0.src, shAll: L0.sh });
+  const e = ext.split(' ');
+  return Object.assign({}, L0, { moves: L0.base.concat(e), srcAll: L0.src.concat(e.map(() => 'eng')), shAll: L0.sh.concat(e.map(() => 1)), end: 'eng' });
+}
+function cardsOf(color, moves) {
+  const ch = new Chess(); const out = [];
+  moves.forEach((u, i) => { const fen = ch.fen(); if (ch.turn() === color) out.push({ i, fen, u, k: cardKey(color, fen, u) }); mkU(ch, u); });
   return out;
 }
-function setArrows(el, arrows, flip) {
-  const b = el.querySelector('.board'); if (!b) return;
-  const old = b.querySelector('svg.arrows'); if (old) old.remove();
-  if (arrows && arrows.length) b.insertAdjacentHTML('beforeend', arrowsSVG(arrows, flip));
+function lineState(color, moves) {
+  const now = Date.now(); let nw = 0, due = 0, lv = 9, next = Infinity; const cs = cardsOf(color, moves);
+  for (const c of cs) { const v = cardGet(c.k); if (!v) nw++; else { if (v.due <= now) due++; else next = Math.min(next, v.due); lv = Math.min(lv, v.lv); } }
+  return { total: cs.length, nw, due, lv: lv === 9 ? 0 : lv, next };
 }
-function course(fam, color, moves, stage0) {
+function courseOf(ck) { const c = rep0().courses[ck]; if (!c) return null; const lines = repTree(c.color, c.start).map(l => repLine(ck, l)); return { ck, c, lines }; }
+function courseName(c) { const T = openingTree(); const ch = new Chess(); let nm = null; try { for (const u of c.start) { mkU(ch, u); const x = T.named.get(pkey(ch.fen())); if (x) nm = x.name; } } catch (e) {} return nm || c.fam || L('Мой дебют', 'My opening'); }
+function courseAdd(fam, color, start) {
+  const R = rep0(); const ck = color + ':' + start.join(' ');
+  if (!R.courses[ck]) { R.courses[ck] = { fam, color, start: start.slice(), made: Date.now() }; repSave(); }
+  opMark('opc', hk('c|' + ck), JSON.stringify({ c: color, s: start.join(' '), f: fam, m: R.courses[ck].made }));
+  return ck;
+}
+// lines learned with the older trainer (one main line, boxes 1-3-7-14-30 days) become a course with their moves learned
+function repMigrate() {
+  const R = rep0(); if (R.migrated) return; R.migrated = 1;
+  const old = LS.get('coach:op', {}); const T = openingTree();
+  for (const o of Object.values(old)) {
+    if (!o || !o.moves || !o.color) continue;
+    const F = T.fam.get(o.fam); const st = F && F.root && o.moves.join(' ').startsWith(F.root.join(' ')) ? F.root : o.moves.slice(0, 4);
+    courseAdd(o.fam, o.color, st);
+    for (const c of cardsOf(o.color, o.moves)) if (!R.cards[c.k]) { const lv = Math.min(8, Math.max(1, (o.box || 0) + 2)); R.cards[c.k] = { lv, due: (o.due || opDay()) * 864e5, n: o.n || 1, bad: 0, t: Date.now() - 864e5 }; }
+  }
+  repSave();
+}
+const opDay = () => Math.floor(Date.now() / 864e5);
+const inWhen = ms => { const h = Math.max(1, Math.round((ms - Date.now()) / 36e5)); return h < 24 ? L(`через ${h} ч`, `in ${h} h`) : L(`через ${Math.round(h / 24)} дн.`, `in ${Math.round(h / 24)} d`); };
+function sanLine(moves, from, upto) {
+  const ch = new Chess(); const out = [];
+  moves.forEach((u, i) => { const m = mkU(ch, u); if (i >= from && i < (upto == null ? moves.length : upto)) out.push((i % 2 === 0 ? (i / 2 + 1) + '.' : (i === from ? (i + 1) / 2 + '…' : '')) + SN(m.san)); });
+  return out.join(' ');
+}
+
+async function rep(fam, color, start) {
   app.onclick = null;
-  const T = openingTree();
-  const ch0 = new Chess(); const sans = [];
-  for (const u of moves) { const m = ch0.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); sans.push(m.san); }
-  const nameOf = () => { const c = new Chess(); let nm = null; for (const u of moves) { c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); const x = T.named.get(pkey(c.fen())); if (x) nm = x.name; } return nm || fam; };
-  const name = nameOf();
+  shell(`${navHTML('open')}<section class="band"><div class="card"><p>${L('Загружаю книгу дебютов…', 'Loading the opening book…')}</p></div></section>`);
+  navWire();
+  const my = screenTok;
+  try { await pgLoad(); } catch (e) { if (screenTok === my) openingsHome(); return; }
+  if (screenTok !== my) return;
+  repHome(courseAdd(fam, color, start));
+}
+let REPDEL = null;
+function repHome(ck) {
+  app.onclick = null;
+  const K = courseOf(ck); if (!K) return openingsHome();
+  const { c, lines } = K;
+  const name = courseName(c);
+  const sts = lines.map(l => lineState(c.color, l.moves));
+  const nNew = sts.filter(s => s.nw).length, nDue = sts.reduce((a, s) => a + s.due, 0);
+  const learned = sts.filter(s => !s.nw).length;
+  const deep = Math.max(...lines.map(l => Math.ceil(l.moves.length / 2)));
+  const myMoves = new Set(); for (const l of lines) for (const x of cardsOf(c.color, l.moves)) myMoves.add(x.k);
+  const next = Math.min(...sts.map(s => s.next));
+  const endTxt = l => l.end === 'eng' ? L('+ Stockfish', '+ Stockfish') : l.end === 'cap' ? '' : L('конец книги', 'end of book');
+  const stTxt = s => s.nw ? `<span class="tag new">${L('новая', 'new')}</span>` : s.due ? `<span class="tag due">${L('пора повторить', 'due')}</span>` : `<span class="tag ok">${L(`уровень ${s.lv}`, `level ${s.lv}`)}</span>`;
+  shell(`${navHTML('open')}
+  <section class="band"><div class="card focus">
+    <div class="lesson-head"><button class="btn ghost" id="rback">← ${L('Дебюты', 'Openings')}</button><span class="pill soft">${c.color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')}</span></div>
+    <p class="kicker">${L('Курс дебюта', 'Opening course')}</p>
+    <h2>${esc(name)}</h2>
+    <p class="muted small">${L(`${lines.length} ${C.plural(lines.length, 'линия', 'линии', 'линий')} до ${deep}-го хода · ${myMoves.size} твоих ходов · выучено линий: ${learned}`, `${lines.length} lines up to move ${deep} · ${myMoves.size} moves of yours · learned: ${learned}`)}</p>
+    <div class="row">
+      ${nDue ? `<button class="btn" id="rrev">${L(`Повторить: ${nDue} ${C.plural(nDue, 'ход', 'хода', 'ходов')}`, `Review ${nDue} move${nDue > 1 ? 's' : ''}`)}</button>` : ''}
+      ${nNew ? `<button class="btn ${nDue ? 'ghost' : ''}" id="rnew">${L('Учить новую линию', 'Learn a new line')}</button>` : ''}
+      ${learned ? `<button class="btn ghost" id="rmix">${L('Проверить себя вразнобой', 'Quiz me, random lines')}</button>` : ''}
+    </div>
+    ${!nDue && !nNew ? `<p class="muted small">${L(`Всё выучено. Следующий повтор ${isFinite(next) ? inWhen(next) : ''}.`, `All learned. Next review ${isFinite(next) ? inWhen(next) : ''}.`)}</p>` : ''}
+  </div></section>
+  <section class="band"><h2 class="h">${L('Линии', 'Lines')}</h2><div class="olist">
+    ${lines.map((l, i) => `<button class="orow rline" data-li="${i}"><span class="oname"><b>${esc(sanLine(l.moves, c.start.length) || sanLine(l.moves, 0))}</b><small>${stTxt(sts[i])} · ${L(`до ${Math.ceil(l.moves.length / 2)}-го хода`, `to move ${Math.ceil(l.moves.length / 2)}`)} · ${Math.round(l.p * 100)}% ${L('партий', 'of games')}${endTxt(l) ? ' · ' + endTxt(l) : ''}</small></span></button>`).join('')}
+  </div>
+  <p class="muted small">${L('Ответы соперника — те, что встречаются хотя бы в 12% партий книги. % у линии — как часто до неё доходят.', 'Replies shown: those in at least 12% of book games. % on a line: how often games reach it.')}</p>
+  <button class="btn ghost small" id="rdel">${REPDEL === ck ? L('Точно убрать? Нажми ещё раз', 'Sure? Press again') : L('Убрать курс', 'Remove course')}</button></section>`, () => repHome(ck));
+  navWire();
+  $('#rback').onclick = () => openingsHome();
+  const order = lines.map((l, i) => i).sort((a, b) => lines[b].p - lines[a].p);
+  if ($('#rnew')) $('#rnew').onclick = () => { const i = order.find(j => sts[j].nw); repRun(ck, [i], 'learn'); };
+  if ($('#rrev')) $('#rrev').onclick = () => repRun(ck, order.filter(j => sts[j].due), 'review');
+  if ($('#rmix')) $('#rmix').onclick = () => repRun(ck, null, 'mix');
+  $('#rdel').onclick = () => {
+    if (REPDEL !== ck) { REPDEL = ck; return repHome(ck); }
+    REPDEL = null; delete rep0().courses[ck]; repSave(); opMark('opc', hk('c|' + ck), '');
+    openingsHome();
+  };
+  for (const b of document.querySelectorAll('.rline')) b.onclick = () => { const i = +b.dataset.li; repRun(ck, [i], sts[i].nw ? 'learn' : 'review', true); };
+}
+
+// one training screen: learn (watch + copy, then from memory), review (due moves only), mix (random learned lines)
+function repRun(ck, queue, mode, all) {
+  app.onclick = null;
+  const K = courseOf(ck); if (!K) return openingsHome();
+  const { c } = K; const color = c.color, flip = color === 'b';
+  const name = courseName(c);
+  const learnedIdx = () => K.lines.map((l, i) => i).filter(i => !lineState(color, K.lines[i].moves).nw);
+  const pickMix = () => { const a = learnedIdx(); if (!a.length) return null; const tot = a.reduce((s, i) => s + K.lines[i].p, 0); let r = Math.random() * tot; for (const i of a) { r -= K.lines[i].p; if (r <= 0) return i; } return a[0]; };
+  const st = { q: mode === 'mix' ? [pickMix()] : queue.slice(), qi: 0, stage: mode === 'learn' ? 1 : 2, li: null, line: null, i: 0, fen: null, sel: null, busy: false, tok: {}, miss: 0, errs: 0, bad: new Set(), done: 0, wrongs: 0, redo: new Set(), from: 0, quiz: null, graded: new Set() };
   const mine = i => (i % 2 === 0) === (color === 'w');
-  const myCount = moves.filter((_, i) => mine(i)).length;
-  const st = { stage: stage0 || 1, i: 0, fen: new Chess().fen(), errs: 0, miss: 0, busy: false, sel: null, tok: {} };
-  const flip = color === 'b';
-  const STG = [null, L('1. Смотри и повторяй', '1. Watch and copy'), L('2. По памяти', '2. From memory'), L('Повторение', 'Review')];
-  const moveList = () => sans.map((sn, i) => `<span class="${i < st.i ? (mine(i) ? 'mv me' : 'mv') : 'mv fut'}">${i % 2 === 0 ? `<b>${i / 2 + 1}.</b>` : ''}${st.stage === 1 || i < st.i ? esc(sn) : '…'}</span>`).join(' ');
+  const say = (h, cl) => { const m = $('#msg'); if (m) { m.innerHTML = h; m.className = 'msg ' + (cl || ''); } };
+  const row = h => { const r = $('#crow'); if (r) r.innerHTML = h; };
+  const fenAt = i => { const ch = new Chess(); for (let k = 0; k < i; k++) mkU(ch, st.line.moves[k]); return ch.fen(); };
+  const sanAt = i => { const ch = new Chess(fenAt(i)); return mkU(ch, st.line.moves[i]).san; };
+  const keyAt = i => cardKey(color, fenAt(i), st.line.moves[i]);
+  const isDue = i => { const v = cardGet(keyAt(i)); return !v || v.due <= Date.now(); };
+  // which of your moves are asked: learn = all; review = the due ones (or all when a line was picked by hand); mix = all
+  const asked = i => mine(i) && i >= st.from && (mode !== 'review' || all || isDue(i));
+  const shareTxt = i => { const s = st.line.srcAll[i], sh = st.line.shAll[i]; return s === 'eng' ? L('ход Stockfish', 'Stockfish move') : s === 'book' && sh < 1 ? L(`${Math.round(sh * 100)}% партий книги`, `${Math.round(sh * 100)}% of book games`) : ''; };
+  const whyAt = i => whyMove(fenAt(i), st.line.moves[i], i ? st.line.moves[i - 1] : null).join(' ');
+  const moveList = () => st.line.moves.map((u, i) => { const show = st.stage === 1 || i < st.i; const cls = i < st.i ? (mine(i) ? 'mv me' : 'mv') : 'mv fut'; return `<span class="${cls}${st.bad.has(i) ? ' bad' : ''}">${i % 2 === 0 ? `<b>${i / 2 + 1}.</b>` : ''}${show ? esc(SN(sanAt(i))) : '…'}</span>`; }).join(' ');
+  const paint = (arrows, last) => { const bd = $('#bd'); if (!bd) return; paintBoard(bd, st.fen, { flip, hl: Object.assign(last ? { [last.slice(0, 2)]: 'last', [last.slice(2, 4)]: 'last' } : {}, st.sel ? { [st.sel]: 'sel' } : {}) }); setArrows(bd, arrows, flip); const ml = $('#cml'); if (ml) ml.innerHTML = moveList(); };
+  const title = () => mode === 'learn' ? (st.stage === 1 ? L('1. Смотри и повторяй', '1. Watch and copy') : L('2. По памяти', '2. From memory')) : mode === 'mix' ? L(`Вразнобой · линий: ${st.done}`, `Random · lines: ${st.done}`) : L(`Повторение · линия ${Math.min(st.qi + 1, st.q.length)} из ${st.q.length}`, `Review · line ${Math.min(st.qi + 1, st.q.length)} of ${st.q.length}`);
   function screen() {
-    shell(`${navHTML('open')}
-    <section class="band lesson">
-      <div class="lesson-head"><button class="btn ghost" id="cback">← ${L('Дебюты', 'Openings')}</button><span class="pill soft">${color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')}</span></div>
-      <p class="kicker">${STG[st.stage]}</p>
+    shell(`<section class="band lesson">
+      <div class="lesson-head"><button class="btn ghost" id="cback">← ${L('Курс', 'Course')}</button><span class="pill soft">${color === 'w' ? L('Белыми', 'White') : L('Чёрными', 'Black')}</span></div>
+      <p class="kicker" id="ckick">${title()}</p>
       <h2 class="oh">${esc(name)}</h2>
       <p class="mvlist" id="cml">${moveList()}</p>
-      <div class="play"><div id="bd">${boardHTML(st.fen, { flip })}</div>
+      <div class="play"><div class="pcol"><div class="bwrap"><div id="bd">${boardHTML(st.fen, { flip })}</div></div></div>
         <div class="side"><div id="msg" class="msg" role="status" aria-live="polite"></div><div class="row" id="crow"></div></div></div>
     </section>`, () => screen());
-    navWire();
-    $('#cback').onclick = () => openingsHome();
-    wire(); step();
+    TOK = screenTok;
+    $('#cback').onclick = () => repHome(ck);
+    wire(); paint(null, st.i ? st.line.moves[st.i - 1] : null); step();
   }
-  const say = (h, c) => { const m = $('#msg'); if (m) { m.innerHTML = h; m.className = 'msg ' + (c || ''); } };
-  const row = h => { const r = $('#crow'); if (r) r.innerHTML = h; };
-  const paint = (arrows, last) => { const bd = $('#bd'); paintBoard(bd, st.fen, { flip, hl: last ? { [last.slice(0, 2)]: 'last', [last.slice(2, 4)]: 'last' } : (st.sel ? { [st.sel]: 'sel' } : {}) }); setArrows(bd, arrows, flip); $('#cml').innerHTML = moveList(); };
-  const apply = u => { const c = new Chess(st.fen); c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] || undefined }); st.fen = c.fen(); st.i++; };
+  let TOK = 0;
+  const alive = tok => st.tok === tok && TOK === screenTok && $('#bd');
+  async function startLine() {
+    st.li = st.q[st.qi]; st.line = K.lines[st.li]; st.i = 0; st.miss = 0; st.errs = 0; st.bad = new Set(); st.sel = null;
+    // the line stops before your move: Stockfish finds it, so every line ends with a move of yours
+    if (st.line.moves.length && mine(st.line.moves.length) && st.line.end !== 'over') {
+      shell(`<section class="band lesson"><div class="card"><p>${L('Stockfish дописывает последний ход линии…', 'Stockfish is adding the last move of the line…')}</p></div></section>`);
+      const t0 = screenTok; await extendLine(1, true); if (screenTok !== t0) return;
+    }
+    st.from = mode === 'learn' && st.stage === 1 ? 0 : st.from;
+    st.fen = new Chess().fen();
+    screen();
+  }
+  // Stockfish plays on from the end of the line (both sides), and the new moves become part of the line
+  async function extendLine(plies, quiet) {
+    const R = rep0(); const ch = new Chess(); for (const u of st.line.moves) mkU(ch, u);
+    if (!quiet) { say(L('Stockfish продолжает линию…', 'Stockfish is continuing the line…'), 'mid'); row(''); }
+    const add = [];
+    try {
+      const eng = getEngine(); await eng.ready;
+      for (let k = 0; k < plies && !ch.isGameOver(); k++) {
+        const r = await eng.analyse(ch.fen(), { nodes: 250000, multipv: 1 });
+        const l = r.lines && r.lines[0]; if (!l || !l.pv || !l.pv[0]) break;
+        mkU(ch, l.pv[0]); add.push(l.pv[0]);
+      }
+    } catch (e) {}
+    if (!add.length) return false;
+    const ex = (R.ext[ck] = R.ext[ck] || {}); ex[st.line.id] = ((ex[st.line.id] ? ex[st.line.id] + ' ' : '') + add.join(' ')).trim(); repSave();
+    K.lines[st.li] = repLine(ck, repTree(color, c.start).find(l => l.id === st.line.id)); st.line = K.lines[st.li];
+    return true;
+  }
+  const apply = u => { const ch = new Chess(st.fen); mkU(ch, u); st.fen = ch.fen(); st.i++; };
   async function step() {
-    const tok = st.tok = {}; const ok = () => st.tok === tok && $('#bd');
-    if (st.i >= moves.length) return done();
-    const u = moves[st.i];
-    if (!mine(st.i)) {
-      st.busy = true; await sleep(st.stage === 1 ? 650 : 350); if (!ok()) return;
-      await slideMove(u, $('#bd'), 320); if (!ok()) return;
-      apply(u); st.busy = false; paint(null, u);
+    const tok = (st.tok = {});
+    // jump straight to where the asked part starts (learning a continuation)
+    while (st.i < st.from) apply(st.line.moves[st.i]);
+    if (st.i >= st.line.moves.length) { paint(null, st.i ? st.line.moves[st.i - 1] : null); return lineDone(); }
+    const u = st.line.moves[st.i];
+    if (!asked(st.i)) {
+      st.busy = true;
+      const opp = !mine(st.i);
+      await sleep(opp ? (st.stage === 1 ? 600 : 300) : 160); if (!alive(tok)) return;
+      await slideMove(u, $('#bd'), opp ? 300 : 160); if (!alive(tok)) return;
+      const i0 = st.i; apply(u); st.busy = false; paint(null, u);
+      if (opp) { const w = whyAt(i0), s = shareTxt(i0); say(`${L('Соперник', 'Opponent')}: <b>${esc(SN(sanAt(i0)))}</b>${s ? ` <small class="muted">· ${s}</small>` : ''}${w ? `<br>${esc(w)}` : ''}`); }
       return step();
     }
     st.miss = 0;
-    const word = SN(sans[st.i]);
-    if (st.stage === 1) { paint([{ uci: u, c: 'best' }], st.i ? moves[st.i - 1] : null); say(L(`Твой ход: <b>${esc(word)}</b> (${esc(sans[st.i])}). Сделай его — стрелка показывает.`, `Your move: <b>${esc(word)}</b> (${esc(sans[st.i])}). Play it — follow the arrow.`)); }
-    else { paint(null, st.i ? moves[st.i - 1] : null); say(L(`Ход ${Math.floor(st.i / 2) + 1}. Вспомни и сыграй.`, `Move ${Math.floor(st.i / 2) + 1}. Recall and play it.`)); }
-    row(st.stage === 1 ? '' : `<button class="btn ghost" id="chint">${L('Не помню', "Can't recall")}</button>`);
-    if ($('#chint')) $('#chint').onclick = () => { st.errs++; st.miss = 2; paint([{ uci: u, c: 'best' }], st.i ? moves[st.i - 1] : null); say(L(`Здесь: <b>${esc(word)}</b> (${esc(sans[st.i])}).`, `Here: <b>${esc(word)}</b> (${esc(sans[st.i])}).`), 'mid'); };
+    const san = SN(sanAt(st.i)), w = whyAt(st.i), s = shareTxt(st.i);
+    if (st.stage === 1) { paint([{ uci: u, c: 'best' }], st.i ? st.line.moves[st.i - 1] : null); say(`${L('Твой ход', 'Your move')}: <b>${esc(san)}</b>${s ? ` <small class="muted">· ${s}</small>` : ''}${w ? `<br>${esc(w)}` : ''}`); row(''); }
+    else {
+      const prev = $('#msg') && $('#msg').innerHTML;
+      paint(null, st.i ? st.line.moves[st.i - 1] : null);
+      const oppLine = st.i && !mine(st.i - 1) ? `${L('Соперник сыграл', 'Opponent played')} <b>${esc(SN(sanAt(st.i - 1)))}</b>. ` : '';
+      say(`${oppLine}${L('Твой ход по курсу?', 'Your course move?')}`);
+      row(`<button class="btn ghost" id="chint">${L('Не помню', "Can't recall")}</button>`);
+      $('#chint').onclick = () => { miss(true); };
+    }
+  }
+  function miss(forced) {
+    const i = st.i, u = st.line.moves[i];
+    st.miss = 2; st.errs++; st.bad.add(i);
+    if (mode !== 'learn' && !st.graded.has(i)) { st.graded.add(i); cardGrade(keyAt(i), false); st.wrongs++; }
+    paint([{ uci: u, c: 'best' }], i ? st.line.moves[i - 1] : null);
+    const w = whyAt(i);
+    say(`${forced ? '' : L('Не тот ход. ', 'Not that one. ')}${L('Нужен', 'It is')} <b>${esc(SN(sanAt(i)))}</b>${w ? `: ${esc(w)}` : '.'} ${L('Сыграй его.', 'Play it.')}`, 'bad');
+    row('');
   }
   async function tryMove(from, to, slid) {
-    if (st.busy || st.i >= moves.length || !mine(st.i)) return;
-    const u = moves[st.i]; st.sel = null;
+    if (st.busy || st.i >= st.line.moves.length || !asked(st.i)) return;
+    const i = st.i, u = st.line.moves[i]; st.sel = null;
+    const ch = new Chess(st.fen);
+    const cand = ch.moves({ square: from, verbose: true }).find(m => m.to === to);
+    if (!cand) return paint(st.stage === 1 || st.miss ? [{ uci: u, c: 'best' }] : null, i ? st.line.moves[i - 1] : null);
     if (from + to !== u.slice(0, 4)) {
-      const c = new Chess(st.fen); if (!c.moves({ square: from, verbose: true }).some(m => m.to === to)) return paint(st.stage === 1 || st.miss ? [{ uci: u, c: 'best' }] : null);
-      st.miss++; if (st.stage > 1) st.errs++;
-      paint(st.stage === 1 || st.miss >= 2 ? [{ uci: u, c: 'best' }] : null, st.i ? moves[st.i - 1] : null);
-      return say(st.miss >= 2 || st.stage === 1 ? L(`Не тот ход. Нужен: <b>${esc(SN(sans[st.i]))}</b> — по стрелке.`, `Not that one. Needed: <b>${esc(SN(sans[st.i]))}</b> — follow the arrow.`) : L('Не тот ход. Попробуй ещё раз.', 'Not that one. Try again.'), 'bad');
+      if (st.stage === 1) { paint([{ uci: u, c: 'best' }], i ? st.line.moves[i - 1] : null); return say(L(`Не тот. В курсе здесь <b>${esc(SN(sanAt(i)))}</b> — по стрелке.`, `Not that one. The course move is <b>${esc(SN(sanAt(i)))}</b> — follow the arrow.`), 'bad'); }
+      // another good book move: not a mistake, but the course plays something else
+      const alt = pgMoves(st.fen).find(b => b.u.slice(0, 4) === from + to && b.sh >= 0.2);
+      if (alt && !st.miss) { paint(null, i ? st.line.moves[i - 1] : null); return say(L(`<b>${esc(SN(cand.san))}</b> тоже хороший ход (${Math.round(alt.sh * 100)}% партий), но в этом курсе другой. Вспомни его.`, `<b>${esc(cand.san)}</b> is fine too (${Math.round(alt.sh * 100)}% of games), but this course plays another move. Recall it.`), 'mid'); }
+      if (st.miss >= 2) { paint([{ uci: u, c: 'best' }], i ? st.line.moves[i - 1] : null); return say(L(`Нужен <b>${esc(SN(sanAt(i)))}</b> — по стрелке.`, `It is <b>${esc(SN(sanAt(i)))}</b> — follow the arrow.`), 'bad'); }
+      return miss(false);
     }
     st.busy = true;
-    if (!slid) await slideMove(u, $('#bd'), 200);
-    apply(u); st.busy = false; paint(null, u); say(L('✅ Верно', '✅ Right'), 'ok');
+    if (!slid) await slideMove(u, $('#bd'), 180);
+    if (!$('#bd')) return;
+    const clean = !st.bad.has(i);
+    if (mode !== 'learn' && clean && !st.graded.has(i) && (mode === 'review' ? isDue(i) || all : isDue(i))) { st.graded.add(i); cardGrade(keyAt(i), true); }
+    const w = st.stage === 1 ? '' : whyAt(i);
+    apply(u); st.busy = false; paint(null, u);
+    say(`${clean ? '✅' : '↪'} <b>${esc(SN(sanAt(i)))}</b>${w ? ` — ${esc(w)}` : ''}`, clean ? 'ok' : '');
     step();
   }
   function wire() {
     const bd = $('#bd');
-    const can = sq => { if (st.busy || st.i >= moves.length || !mine(st.i)) return false; const p = new Chess(st.fen).get(sq); return !!p && p.color === color; };
+    const can = sq => { if (st.busy || st.i >= st.line.moves.length || !asked(st.i)) return false; const p = new Chess(st.fen).get(sq); return !!p && p.color === color; };
     dragBoard(bd, { canDrag: can, drop: (f, t) => tryMove(f, t, true) });
     bd.onclick = ev => {
       if (Date.now() - (bd._dragged || 0) < 350) return;
       const b = ev.target.closest('[data-sq]'); if (!b) return;
       const sq = b.dataset.sq;
-      if (can(sq)) { st.sel = sq; return paint(st.stage === 1 || st.miss >= 2 ? [{ uci: moves[st.i], c: 'best' }] : null); }
+      if (can(sq)) { st.sel = sq; return paint(st.stage === 1 || st.miss >= 2 ? [{ uci: st.line.moves[st.i], c: 'best' }] : null, st.i ? st.line.moves[st.i - 1] : null); }
       if (st.sel) tryMove(st.sel, sq);
     };
   }
-  function done() {
+  function lineDone() {
     st.tok = {};
-    if (st.stage === 1) {
-      say(L(`<b>Линия пройдена: ${myCount} твоих ходов.</b><br>Теперь то же самое по памяти, без стрелок.`, `<b>Line done: ${myCount} moves of yours.</b><br>Now the same from memory, no arrows.`), 'ok');
+    const nMine = cardsOf(color, st.line.moves).filter(x => x.i >= st.from).length;
+    const contBtn = st.line.end !== 'over' ? `<button class="btn ghost" id="ccont">${L('Продолжить линию ▶', 'Continue the line ▶')}</button>` : '';
+    const endNote = st.line.end === 'eng' ? L('Дальше книги ходы Stockfish.', 'Past the book: Stockfish moves.') : st.line.end === 'theory' ? L(`Книга закончилась на ${Math.ceil(st.line.moves.length / 2)}-м ходу.`, `The book ends at move ${Math.ceil(st.line.moves.length / 2)}.`) : '';
+    if (mode === 'learn' && st.stage === 1) {
+      say(L(`<b>Линия пройдена: ${nMine} ${C.plural(nMine, 'твой ход', 'твоих хода', 'твоих ходов')}.</b> ${endNote}<br>Теперь то же самое по памяти.`, `<b>Line done: ${nMine} moves of yours.</b> ${endNote}<br>Now the same from memory.`), 'ok');
       row(`<button class="btn" id="cgo">${L('По памяти →', 'From memory →')}</button><button class="btn ghost" id="cagain">↺ ${L('Ещё раз', 'Again')}</button>`);
-      $('#cgo').onclick = () => { st.stage = 2; restart(); };
-      $('#cagain').onclick = () => restart();
+      $('#cgo').onclick = () => { st.stage = 2; restartLine(); };
+      $('#cagain').onclick = () => restartLine();
       return;
     }
-    const o = opSave(moves, color, name, fam, st.errs === 0);
-    const when = OP_DAYS[o.box];
-    say(st.errs === 0
-      ? L(`<b>🎯 Без ошибок!</b> Повторение через ${when} ${C.plural(when, 'день', 'дня', 'дней')}. Каждый раз без ошибок — интервал растёт.`, `<b>🎯 No mistakes!</b> Review in ${when} day${when > 1 ? 's' : ''}. Each clean run makes the gap longer.`)
-      : L(`Ошибок: <b>${st.errs}</b>. Повторим завтра. Пройди ещё раз сейчас — так запоминается быстрее.`, `Mistakes: <b>${st.errs}</b>. Review tomorrow. Run it again now — it sticks faster.`), st.errs ? 'mid' : 'ok');
-    row(`<button class="btn" id="cagain">↺ ${L('Ещё раз по памяти', 'Again from memory')}</button><button class="btn ghost" id="cnext">${L('К дебютам', 'Openings')}</button>`);
-    $('#cagain').onclick = () => { st.stage = 2; restart(); };
-    $('#cnext').onclick = () => openingsHome();
+    if (mode === 'learn') {
+      // learning ends: every move of the line gets its first level (back in 4 h); a move you missed comes back the same way
+      for (const x of cardsOf(color, st.line.moves)) if (x.i >= st.from) { const v = cardGet(x.k); if (!v || !v.lv) cardGrade(x.k, true); else if (st.bad.has(x.i)) cardGrade(x.k, false); }
+      if (st.errs) { say(L(`Ошибок: <b>${st.errs}</b>. Пройди по памяти ещё раз — так запоминается быстрее.`, `Mistakes: <b>${st.errs}</b>. Run it from memory once more — it sticks faster.`), 'mid'); row(`<button class="btn" id="cagain">↺ ${L('Ещё раз по памяти', 'Again from memory')}</button><button class="btn ghost" id="cnext">${L('К курсу', 'Course')}</button>`); $('#cagain').onclick = () => restartLine(); $('#cnext').onclick = () => repHome(ck); return; }
+      say(L(`<b>🎯 Линия выучена.</b> ${endNote} Повтор через 4 часа, потом через 1, 3, 7 дней — пока без ошибок.`, `<b>🎯 Line learned.</b> ${endNote} Review in 4 hours, then 1, 3, 7 days — while you make no mistakes.`), 'ok');
+      const nxt = K.lines.map((l, i) => i).sort((a, b) => K.lines[b].p - K.lines[a].p).find(i => lineState(color, K.lines[i].moves).nw);
+      row(`${nxt != null ? `<button class="btn" id="cnl">${L('Следующая линия', 'Next line')}</button>` : `<button class="btn" id="cnext">${L('К курсу', 'Course')}</button>`}${contBtn}`);
+      if ($('#cnl')) $('#cnl').onclick = () => { st.q = [nxt]; st.qi = 0; st.stage = 1; st.from = 0; startLine(); };
+      if ($('#cnext')) $('#cnext').onclick = () => repHome(ck);
+      wireCont();
+      return;
+    }
+    // review and mix: next line; a line with a mistake comes back once at the end of this session
+    st.done++;
+    if (st.errs && !st.redo.has(st.li) && mode === 'review') { st.redo.add(st.li); st.q.push(st.li); }
+    if (mode === 'mix') {
+      say(st.errs ? L(`Ошибок: <b>${st.errs}</b>. Эти ходы вернутся через 4 часа.`, `Mistakes: <b>${st.errs}</b>. Those moves come back in 4 hours.`) : L('✅ Линия без ошибок.', '✅ Clean line.'), st.errs ? 'mid' : 'ok');
+      row(`<button class="btn" id="cmore">${L('Ещё линия', 'Another line')}</button><button class="btn ghost" id="cnext">${L('К курсу', 'Course')}</button>${contBtn}`);
+      $('#cmore').onclick = () => { st.q = [pickMix()]; st.qi = 0; startLine(); };
+      $('#cnext').onclick = () => repHome(ck);
+      wireCont();
+      return;
+    }
+    st.qi++;
+    if (st.qi < st.q.length) {
+      say(st.errs ? L(`Ошибок: <b>${st.errs}</b>. Эту линию повторим ещё раз в конце.`, `Mistakes: <b>${st.errs}</b>. This line comes back at the end.`) : L('✅ Без ошибок.', '✅ Clean.'), st.errs ? 'mid' : 'ok');
+      row(`<button class="btn" id="cnl">${L('Следующая линия →', 'Next line →')}</button>${contBtn}`);
+      $('#cnl').onclick = () => startLine();
+      wireCont();
+      return;
+    }
+    const left = K.lines.map(l => lineState(color, l.moves)); const nx = Math.min(...left.map(s => s.next));
+    say(L(`<b>Повторение готово.</b> Ошибок: ${st.wrongs}. ${isFinite(nx) ? `Следующий повтор ${inWhen(nx)}.` : ''}`, `<b>Review done.</b> Mistakes: ${st.wrongs}. ${isFinite(nx) ? `Next review ${inWhen(nx)}.` : ''}`), st.wrongs ? 'mid' : 'ok');
+    row(`<button class="btn" id="cnext">${L('К курсу', 'Course')}</button>${contBtn}`);
+    $('#cnext').onclick = () => repHome(ck);
+    wireCont();
   }
-  function restart() { st.i = 0; st.errs = 0; st.fen = new Chess().fen(); st.sel = null; screen(); }
-  screen();
+  function wireCont() {
+    const b = $('#ccont'); if (!b) return;
+    b.onclick = async () => {
+      if (st.busy) return; st.busy = true; b.disabled = true;
+      const old = st.line.moves.length; const ok = await extendLine(8);
+      st.busy = false;
+      if (!$('#bd')) return;
+      if (!ok) { say(L('Stockfish сейчас недоступен. Попробуй ещё раз.', 'Stockfish is not available right now. Try again.'), 'bad'); b.disabled = false; return; }
+      // learn just the new part: watch it, then from memory
+      mode = 'learn'; st.stage = 1; st.from = old; st.q = [st.li]; st.qi = 0; st.i = 0; st.errs = 0; st.bad = new Set(); st.fen = new Chess().fen(); screen();
+    };
+  }
+  function restartLine() { st.i = 0; st.errs = 0; st.miss = 0; st.bad = new Set(); st.fen = new Chess().fen(); st.sel = null; screen(); }
+  if (mode === 'mix' && st.q[0] == null) return repHome(ck);
+  startLine();
+}
+// the openings page: your courses with what is due
+function repCoursesFill() {
+  const el = $('#repc'); if (!el) return;
+  const R = rep0(); repMigrate();
+  const cks = Object.keys(R.courses).sort((a, b) => (R.courses[b].made || 0) - (R.courses[a].made || 0));
+  if (!cks.length) { el.innerHTML = ''; return; }
+  const rows = cks.map(ck => { const K = courseOf(ck); const sts = K.lines.map(l => lineState(K.c.color, l.moves)); return { ck, K, due: sts.reduce((a, s) => a + s.due, 0), nw: sts.filter(s => s.nw).length, n: sts.length, learned: sts.filter(s => !s.nw).length, next: Math.min(...sts.map(s => s.next)) }; });
+  const due = rows.reduce((a, r) => a + r.due, 0);
+  el.innerHTML = `<div class="card ${due ? 'focus' : ''}"><h2 class="h">${L('Мои курсы', 'My courses')}</h2>
+    <p class="muted small">${due ? L(`На повторение: ${due} ${C.plural(due, 'ход', 'хода', 'ходов')}`, `Due: ${due} move${due > 1 ? 's' : ''}`) : L('Сейчас ничего не нужно повторять.', 'Nothing due right now.')}</p>
+    <div class="olist">${rows.map(r => `<button class="orow" data-ck="${esc(r.ck)}"><span class="oname"><b>${esc(courseName(r.K.c))}</b><small>${r.K.c.color === 'w' ? L('белыми', 'White') : L('чёрными', 'Black')} · ${L(`выучено ${r.learned} из ${r.n}`, `learned ${r.learned} of ${r.n}`)} · ${r.due ? `<span class="tag due">${L(`повторить ${r.due}`, `${r.due} due`)}</span>` : r.learned && isFinite(r.next) ? L(`повтор ${inWhen(r.next)}`, `review ${inWhen(r.next)}`) : L('не начат', 'not started')}</small></span></button>`).join('')}</div></div>`;
+  for (const b of el.querySelectorAll('[data-ck]')) b.onclick = () => repHome(b.dataset.ck);
+}
+function setArrows(el, arrows, flip) {
+  const b = el.querySelector('.board'); if (!b) return;
+  const old = b.querySelector('svg.arrows'); if (old) old.remove();
+  if (arrows && arrows.length) b.insertAdjacentHTML('beforeend', arrowsSVG(arrows, flip));
 }
 
 // top navigation between the coach and the openings section
@@ -2741,6 +3159,7 @@ async function openings() {
   try { await loadOpenings(); } catch (e) { if (screenTok === my) home(L('Не получилось загрузить базу дебютов. Проверь интернет.', 'Could not load the openings book. Check your connection.')); return; }
   if (screenTok !== my) return;
   await buildOpeningTree(f => { const el = $('#oload'); if (el && screenTok === my) el.textContent = L(`Готовлю дебюты… ${Math.round(f * 100)}%`, `Preparing openings… ${Math.round(f * 100)}%`); });
+  try { await pgLoad(); } catch (e) {} // the deep book is a bonus: without it the named lines still work
   if (screenTok !== my) return;
   openingsHome();
 }

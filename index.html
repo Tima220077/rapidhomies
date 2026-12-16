@@ -13,7 +13,7 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2218%22 fill=%22%232f8f6b%22/%3E%3Cpath d=%22M22 50h22l-3-8c5-3 7-8 5-14-2-7-9-11-16-10l-2-4-3 6c-4 3-6 8-5 12l8-2-6 10z%22 fill=%22%23fff%22/%3E%3C/svg%3E">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=42"><link rel="stylesheet" href="account.css?v=42">
+<link rel="stylesheet" href="explore.css?v=46"><link rel="stylesheet" href="account.css?v=46">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -264,7 +264,8 @@ ol.seq{margin:0;padding-left:22px;display:grid;gap:6px}ol.seq li.opp{color:#b453
 .evbar.flip b.w{bottom:auto;top:3px}.evbar.flip b.k{top:auto;bottom:3px}
 .reason{font-size:1.05rem;margin:0}
 .learnbtn{width:100%;margin:6px 0 4px}
-.mvlist .mv.me{font-weight:700}.mvlist .mv.fut{opacity:.45}
+.mvlist .mv.me{font-weight:700}.mvlist .mv.fut{opacity:.45}.mvlist .mv.bad{color:var(--r)}
+.oname .tag{font-size:12px;font-weight:700;border-radius:99px;padding:1px 7px;white-space:nowrap}.oname .tag.new{background:var(--y2)}.oname .tag.due{background:var(--r2);color:var(--r)}.oname .tag.ok{background:var(--g2);color:var(--g)}
 
 /* v21: readable status colours (ink text, coloured edge), focus layout */
 .msg.ok,.msg.bad,.msg.mid{background:var(--card);color:var(--ink);border-left:6px solid var(--g)}
@@ -539,10 +540,10 @@ a,.link,.rh-link{color:var(--ink)}
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=42"></script>
-<script src="explore.js?v=42"></script>
-<script src="firebase-config.js?v=42"></script>
-<script src="account.js?v=45"></script>
-<script src="app.js?v=43"></script>
+<script src="core.js?v=46"></script>
+<script src="explore.js?v=46"></script>
+<script src="firebase-config.js?v=46"></script>
+<script src="account.js?v=46"></script>
+<script src="app.js?v=46"></script>
 </body>
 </html>

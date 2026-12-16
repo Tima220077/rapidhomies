@@ -9,7 +9,7 @@ service cloud.firestore {
     function validUser() {
       let d = request.resource.data;
       return d.keys().hasOnly(['name', 'photo', 'provider', 'createdAt', 'lastSeen', 'lastDay', 'streak', 'best',
-                               'solved', 'firstTry', 'sessions', 'days', 'chess', 'lang', 'tz', 'push', 'platform', 'installed', 'pos'])
+                               'solved', 'firstTry', 'sessions', 'days', 'chess', 'lang', 'tz', 'push', 'platform', 'installed', 'pos', 'op', 'opc'])
         && (!('streak' in d) || (d.streak is int && d.streak >= 0 && d.streak < 100000))
         && (!('best' in d) || (d.best is int && d.best >= 0 && d.best < 100000))
         && (!('solved' in d) || (d.solved is int && d.solved >= 0))
@@ -17,6 +17,8 @@ service cloud.firestore {
         && (!('chess' in d) || d.chess == null || (d.chess is string && d.chess.size() <= 60))
         && (!('days' in d) || (d.days is map && d.days.size() <= 120))
         && (!('pos' in d) || (d.pos is map && d.pos.size() <= 4000))
+        && (!('op' in d) || (d.op is map && d.op.size() <= 3000))
+        && (!('opc' in d) || (d.opc is map && d.opc.size() <= 100))
         && (!('push' in d) || (d.push is map && (!('tokens' in d.push) || (d.push.tokens is list && d.push.tokens.size() <= 10))));
     }
     match /users/{uid} {
