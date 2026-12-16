@@ -312,15 +312,18 @@ function boardHTML(fen, o) {
 }
 // coloured arrows over the board: bad = your move, opp = opponent's reply, best = the right move
 function arrowsSVG(arrows, flip) {
-  const col = { bad: '#e5484d', opp: '#f59e0b', best: '#22a06b', a: '#2f6fde', b: '#8b5cf6' };
+  const col = { bad: '#e5484d', opp: '#f59e0b', best: '#22a06b', a: '#2563eb', b: '#ea580c' };
   const xy = sq => { const f = sq.charCodeAt(0) - 97, r = +sq[1]; return [(flip ? 7 - f : f) + 0.5, (flip ? r - 1 : 8 - r) + 0.5]; };
+  let badges = '';
   let d = '<defs>' + Object.entries(col).map(([k, c]) => `<marker id="ah-${k}" viewBox="0 0 4 4" refX="2" refY="2" markerWidth="2.2" markerHeight="2.2" orient="auto"><path d="M0,0 L4,2 L0,4 z" fill="${c}"/></marker>`).join('') + '</defs>';
   for (const a of arrows) {
     if (!a.uci || a.uci.length < 4) continue;
     const [x1, y1] = xy(a.uci.slice(0, 2)), [x2, y2] = xy(a.uci.slice(2, 4));
     const len = Math.hypot(x2 - x1, y2 - y1) || 1, k = (len - 0.32) / len;
     d += `<line x1="${x1}" y1="${y1}" x2="${x1 + (x2 - x1) * k}" y2="${y1 + (y2 - y1) * k}" stroke="${col[a.c]}" stroke-width="0.17" stroke-linecap="round" opacity="0.88" marker-end="url(#ah-${a.c})"/>`;
+    if (a.lbl) { const mx = x1 + (x2 - x1) * 0.5, my = y1 + (y2 - y1) * 0.5; badges += `<circle cx="${mx}" cy="${my}" r="0.3" fill="${col[a.c]}" stroke="#fff" stroke-width="0.06"/><text x="${mx}" y="${my + 0.11}" text-anchor="middle" font-size="0.32" font-weight="900" fill="#fff" font-family="Inter,system-ui,sans-serif">${a.lbl}</text>`; }
   }
+  d += badges;
   return `<svg class="arrows" viewBox="0 0 8 8" aria-hidden="true">${d}</svg>`;
 }
 // one mistake as a picture + 3-4 short coloured lines (same colours as the arrows)
@@ -373,11 +376,11 @@ function startScreen(err) {
     </form>
     ${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
     <p class="sub">${L('Или', 'Or')} <label class="link" for="pgn">${L('загрузи файл PGN', 'upload a PGN file')}</label>. <input type="file" id="pgn" accept=".pgn,text/plain" hidden></p>
-    <ol class="how3">
-      <li><b>01</b><span>${L(`Stockfish разбирает ${WANT} последних партий`, `Stockfish checks your last ${WANT} games`)}<small>${L('Рапид. Если рапида мало, добавлю блиц.', 'Rapid. If there is little rapid, I add blitz.')}</small></span></li>
-      <li><b>02</b><span>${L('Делю ошибки на зевки и ошибки расчёта', 'I split mistakes into blunders and calculation errors')}<small>${L('Зевки лечит привычка, расчёт — задачи.', 'Habit fixes blunders, puzzles fix calculation.')}</small></span></li>
-      <li><b>03</b><span>${L('План на каждый день', 'A plan for every day')}<small>${L('Проверка перед ходом, урок на твоих позициях, задачи.', 'Blunder check, a lesson on your positions, puzzles.')}</small></span></li>
-    </ol>
+    <table class="vs"><thead><tr><th></th><th>Chess.com Game Review</th><th>rapidhomies</th></tr></thead><tbody>
+      <tr><th>${L('Партии', 'Games')}</th><td>${L('по одной; бесплатно — 1 в день', 'one at a time; free: 1 a day')}</td><td>${L(`${WANT} сразу, бесплатно`, `${WANT} at once, free`)}</td></tr>
+      <tr><th>${L('Ошибки', 'Mistakes')}</th><td>${L('этой партии', 'in that game')}</td><td>${L('которые повторяются', 'the ones you repeat')}</td></tr>
+      <tr><th>${L('Тренировка', 'Training')}</th><td>${L('перехаживаешь ход в этой партии', 'retry a move in that game')}</td><td>${L('твои позиции возвращаются через 1, 3, 7, 21 день', 'your positions come back after 1, 3, 7, 21 days')}</td></tr>
+    </tbody></table>
     <details class="why"><summary>${L('Почему это работает', 'Why this works')}</summary><ul>
       ${L(`<li><b>Сам ищешь ход, а не смотришь разбор.</b> Попытка вспомнить и найти ответ запоминается лучше, чем перечитывание (Roediger и Karpicke, 2006). Даже неудачная попытка перед ответом помогает (Kornell и соавт., 2009).</li>
       <li><b>Повтор через паузу.</b> Позиция возвращается через 1, 3, 7 и 21 день: распределённая практика надёжнее, чем всё за один раз (Cepeda и соавт., 2006).</li>
@@ -531,19 +534,18 @@ function tcLine() {
   const g = Object.values(S.games), n = g.filter(x => isSlow(x.tc)).length;
   const r = g.filter(x => x.tc === 'rapid').length, b = g.filter(x => x.tc === 'blitz' && isSlow(x.tc)).length;
   const P = k => C.plural(k, 'партия', 'партии', 'партий');
-  if (S.allTc) return L(`Рапида и блица почти нет, поэтому беру все партии: ${n}.`, `Almost no rapid or blitz, so I use all games: ${n}.`);
-  if (S.tcMode === 'blitz') return L(`Рапида мало (${r}), поэтому добавил блиц: ${b} ${P(b)}.`, `Little rapid (${r}), so I added blitz: ${b} games.`);
-  return L(`${n} ${P(n)} в рапид.`, `${n} rapid games.`) + (n < 25 ? ' ' + L('Больше партий — точнее выводы.', 'More games, sharper conclusions.') : '');
+  if (S.allTc) return L(`Рапида и блица мало: беру все партии (${n}).`, `Little rapid or blitz: using all games (${n}).`);
+  if (S.tcMode === 'blitz') return L(`Рапида мало (${r}): добавил блиц (${b}).`, `Little rapid (${r}): added blitz (${b}).`);
+  return '';
 }
 function home(note) {
   if (!note && STFULL) note = L('Память браузера заполнена: часть старых партий не сохранилась. Освободи место или удали другого игрока.', 'Browser storage is full: some older games were not saved. Free up space or remove another player.');
-  if (!note && S.pending) note = L('Разбор партий прервался. Готовые партии сохранены: нажми «Обновить партии», чтобы доразобрать остальные.', 'The analysis was interrupted. Finished games are saved: press Refresh games to analyse the rest.');
+  if (!note && S.pending) note = L('Разбор прервался. Нажми «Обновить партии» в «Ещё».', 'Analysis was interrupted. Press Refresh games under More.');
   refreshSummaries();
   const sums = summaries();
   const dna = C.buildDNA(sums);
   const top = dna.ranked[0];
   const evs = allEvents();
-  const why = whyList();
   const pv = progressView(sums);
   const T3 = topThree();
   const doneToday = S.day && S.day.date === today() && S.day.finished;
@@ -566,7 +568,6 @@ function home(note) {
 
   const inSet = new Set([...((S.day && S.day.ids) || []), ...((S.extra && S.extra.ids) || [])]);
   const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => byStrong(a, b) || b.drop - a.drop)[0];
-  const ex = top && top.cat !== 'convert' && top.cat !== 'time' ? exampleOf(top.cat) : null;
 
   const weakCard = (it, i) => {
     const c = C.CATS[it.cat]; const e = it.cat === 'convert' || it.cat === 'time' ? null : exampleOf(it.cat);
@@ -577,16 +578,15 @@ function home(note) {
 
   shell(`
   <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div>
-    <div class="acts"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div></header>
+</header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
   ${tcLine() ? `<p class="band tcline">${esc(tcLine())}</p>` : ''}
   <section class="band main">
     <div class="card plan">
       <p class="kicker">${L('План на сегодня', "Today's plan")} · ~${steps.reduce((a, s) => a + s.min, 0)} ${L('мин', 'min')}</p>
-      <h2>${next ? L(`Шаг ${steps.indexOf(next) + 1} из ${steps.length}: ${next.t}`, `Step ${steps.indexOf(next) + 1} of ${steps.length}: ${next.t}`) : L('План на сегодня выполнен ✓', "Today's plan is done ✓")}</h2>
+      ${next ? '' : `<h2>${L('План на сегодня выполнен ✓', "Today's plan is done ✓")}</h2>`}
       <ol class="plansteps">${steps.map((s, i) => `<li><button class="pst${s.done ? ' done' : s === next ? ' cur' : ''}" data-k="${s.k}"><span class="pn">${s.done ? '✓' : i + 1}</span><span class="pt"><b>${esc(s.t)}</b><small>${esc(s.d)} · ${s.min} ${L('мин', 'min')}</small></span><span class="chev" aria-hidden="true">›</span></button></li>`).join('')}</ol>
       <button class="btn big" id="go">${next ? `▶ ${L('Начать', 'Start')}: ${esc(next.t.toLowerCase())}` : L('▶ Ещё тренировка из моих партий', '▶ More training from my games')}</button>
-      ${streakNow() ? `<p class="muted small center">${L(`Серия: ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</p>` : ''}
     </div>
   </section>
   ${nAll ? `<section class="band"><div class="card diag">
@@ -594,19 +594,16 @@ function home(note) {
     <h2>${L(`${nAll} ${C.plural(nAll, 'ошибка', 'ошибки', 'ошибок')} в твоих партиях`, `${nAll} mistakes in your games`)}</h2>
     <div class="dbar"><div class="drow"><span>${L('Зевки', 'Blunders')}<small>${L('видно за один ход', 'visible in one move')}</small></span><b>${nTech}</b><i style="--w:${Math.round(nTech / nAll * 100)}%"></i></div>
       <div class="drow calc"><span>${L('Ошибки расчёта', 'Calculation mistakes')}<small>${L('нужно было считать', 'needed calculation')}</small></span><b>${nAll - nTech}</b><i style="--w:${Math.round((nAll - nTech) / nAll * 100)}%"></i></div></div>
-    <p>${nTech * 2 >= nAll ? L('Больше половины — зевки. Их лечит привычка, а не новые знания: поэтому план начинается с проверки перед ходом.', 'More than half are blunders. A habit fixes them, not more knowledge: so the plan starts with a blunder check.') : L('Главное у тебя — расчёт: уроки на позициях, где надо было считать. Проверку перед ходом всё равно держи.', 'Your main issue is calculation: lessons use positions where you had to calculate. Keep the blunder check anyway.')}</p>
   </div></section>` : ''}
   ${T3.length ? `<section class="band"><div class="card focus">
     <p class="kicker">${L('Над чем работаем', 'What we work on')}</p>
     <h2>${T3.length === 1 ? L('Твоя главная ошибка', 'Your main mistake') : L(`${T3.length} ошибки, которые ты повторяешь`, `${T3.length} mistakes you keep repeating`)}</h2>
     <ol class="top3">${T3.map((t, i) => `<li><button class="t3b" data-i="${i}" aria-expanded="false"><span class="t3t">${esc(t.title)}<em class="tk ${t.tech ? 'tb' : 'tc'}">${t.tech ? L('зевок', 'blunder') : L('расчёт', 'calculation')}</em></span><small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small><span class="chev" aria-hidden="true">›</span></button><div class="t3p" hidden></div></li>`).join('')}</ol>
-    ${top ? `<details class="more"><summary>${L('Почему так и пример', 'Why, and an example')}</summary>
-      <p>${esc(C.CATS[top.cat].what)}</p><p class="ev">${evidence(top, dna)}</p>
-      ${ex ? exampleBlock(ex) : ''}${whyHTML(why)}</details>` : ''}
   </div></section>` : ''}
-  <section class="band"><details class="card moreall"><summary>${L('Ещё', 'More')}</summary>
+  <section class="band"><details class="card moreall"${S.pending ? ' open' : ''}><summary>${L('Ещё', 'More')}</summary>
+    <div class="row"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div>
     ${pool ? `<div class="row"><button class="btn ghost" id="more">${unseen ? L('Тренировать мои ошибки', 'Train my mistakes') : L('Повторить трудные позиции', 'Repeat the hard positions')}</button></div>
-    <p class="muted small">${L(`Новых позиций из твоих партий: ${unseen} из ${pool}.`, `New positions from your games: ${unseen} of ${pool}.`)}</p>` : ''}
+` : ''}
     <div class="daily">
       <div class="dhead"><h3 class="h">${L('Задачи из базы на твои темы', 'Puzzles from the database on your themes')}</h3>${streakNow() ? `<span class="streak">${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</span>` : ''}</div>
       <p class="muted small">${esc(dailyThemes().map(x => (THEME_NAME()[x.theme] || x.theme) + (x.n ? ` (${x.n})` : '')).join(' · '))}</p>
@@ -776,26 +773,20 @@ function gainWords(t) {
 const ruleHero = (rule, sm) => `<div class="rulehero${sm ? ' sm' : ''}"><span class="rl">${L('Твоё правило', 'Your rule')}</span><p>${esc(rule)}</p></div>`;
 const freeTake = e => !!(e.bestSan && e.bestSan.includes('x') && e.prev && e.best && e.best.slice(2, 4) === e.prev.slice(2, 4));
 // The logic of one mistake in one sentence, without chess notation (the board shows the moves).
-function plainWhy(e) {
+function plainWhy(e, spoil) {
+  // concrete: pieces, squares, the reply. Nothing general: if there is no concrete reason, say nothing.
+  // A missed win is not explained before the player looks for the move (spoil=false), the result card says enough.
+  if (!spoil && !(e.lostMat >= 2 || e.theirMate > 0)) return '';
+  let c = null; try { c = C.causeText ? C.causeText(e) : null; } catch (x) {}
+  if (c && c.t) return c.t;
   const NOM = C.NAME_NOM, ACC = C.NAME_ACC;
-  const INS = { p: L('пешкой', 'pawn'), n: L('конём', 'knight'), b: L('слоном', 'bishop'), r: L('ладьёй', 'rook'), q: L('ферзём', 'queen'), k: L('королём', 'king') };
-  const lossy = e.lostMat >= 2 || e.theirMate > 0;
-  if (!lossy) {
-    if (e.myMate > 0) return L('Король соперника был в опасности, а ты не перебрал все свои шахи.', 'The enemy king was in danger, and you did not go through all your checks.');
-    if (freeTake(e)) return L('Соперник своим ходом оставил фигуру без защиты, а ты её не взял.', "The opponent's last move left a piece unprotected, and you did not take it.");
-    return L('Ты не перебрал свои шахи, взятия и угрозы, а выигрыш был.', 'You did not go through your checks, captures and threats, and a win was there.');
-  }
-  if (e.theirMate > 0) return L('После твоего хода у соперника был мат: ты не проверил его шахи.', 'After your move the opponent had mate: you did not check their checks.');
   if (e.movedDefender) {
     const d = e.movedDefender, fem = d.lost === 'r' || d.lost === 'p';
     return L(`Твой ${NOM[d.piece]} защищал ${ACC[d.lost]}. Он ушёл, и ${NOM[d.lost]} остал${fem ? 'ась' : 'ся'} без защиты.`, `Your ${NOM[d.piece]} was guarding the ${NOM[d.lost]}. It left, and the ${NOM[d.lost]} was unprotected.`);
   }
-  if (e.cat === 'threat') return L('Твоя фигура уже была под ударом, а ты сыграл другое.', 'Your piece was already under attack, and you played something else.');
-  if (e.punish === 'fork') return L(`Соперник одним ходом${e.punisher && INS[e.punisher] ? ' ' + INS[e.punisher] : ''} напал сразу на две твои фигуры.`, `With one ${e.punisher ? NOM[e.punisher] + ' ' : ''}move the opponent attacked two of your pieces at once.`);
-  if (e.punish === 'check') return L('Соперник дал шах, а следующим ходом забрал фигуру.', 'The opponent gave a check and took a piece on the next move.');
-  if (e.cat === 'hang' || e.punish === 'capture') return L('Фигура осталась под ударом без защиты, и соперник её просто взял.', 'A piece was left attacked and unprotected, and the opponent simply took it.');
-  if (e.punish === 'attack' || e.punish === 'quiet') return L('Соперник ответил тихим ходом с угрозой, от которой уже не было защиты.', 'The opponent answered with a quiet move whose threat could not be stopped.');
-  return L('Ты не проверил шахи и взятия соперника после своего хода.', "You did not check the opponent's checks and captures after your move.");
+  if (!(e.lostMat >= 2 || e.theirMate > 0) && e.myMate > 0) return L(`Здесь был мат в ${e.myMate}.`, `There was mate in ${e.myMate}.`);
+  if (e.theirMate > 0 && e.reply) return L(`После этого хода у соперника мат: ${SN(e.reply)}.`, `After this move the opponent mates: ${e.reply}.`);
+  return '';
 }
 // The rule for one position: the rule of its repeating pattern first.
 function ruleOf(e) {
@@ -936,7 +927,7 @@ function bcCard() {
   </section>`, null);
   cardToken = token;
   $('#back').onclick = () => home();
-  paintBoard($('#bd'), e.fen, { flip, hl: hl0, arrows: opts.map((o, k) => ({ uci: o.uci, c: k ? 'b' : 'a' })) });
+  paintBoard($('#bd'), e.fen, { flip, hl: hl0, arrows: opts.map((o, k) => ({ uci: o.uci, c: k ? 'b' : 'a', lbl: k ? 'B' : 'A' })) });
   let busy = false;
   document.querySelectorAll('.bco').forEach(b => b.onclick = async () => {
     if (busy) return; busy = true;
@@ -961,12 +952,12 @@ function bcCard() {
       try { ch.move({ from: e.replyUci.slice(0, 2), to: e.replyUci.slice(2, 4), promotion: e.replyUci[4] || 'q' }); } catch (err) {}
       paintBoard($('#bd'), ch.fen(), { flip, hl: { [e.replyUci.slice(0, 2)]: 'from', [e.replyUci.slice(2, 4)]: 'bad' } });
     }
-    const why = plainWhy(e);
+    const why = plainWhy(e, true);
     $('#bcmsg').className = 'msg ' + (o.ok ? 'ok' : 'bad');
     $('#bcmsg').innerHTML = o.ok
-      ? `<p><b>${L('Верно.', 'Right.')}</b> ${L(`В партии ты сыграл <b>${esc(SN(e.playedSan))}</b>.`, `In the game you played <b>${esc(e.playedSan)}</b>.`)} ${esc(why)}</p>`
-      : `<p><b>${L('Это и есть зевок.', 'That is the blunder.')}</b> ${esc(why)} ${L(`Надо было <b>${esc(SN(e.bestSan))}</b>.`, `<b>${esc(e.bestSan)}</b> was right.`)}</p>`;
-    $('#after').innerHTML = `<div class="bcq"><p class="muted small">${L('Перед каждым ходом — 3 вопроса:', 'Before every move, 3 questions:')}</p><ol>${BCQ().map((q, i) => `<li class="${i === qi ? 'hit' : ''}">${esc(q)}</li>`).join('')}</ol></div>
+      ? `<p><b>${L('Верно.', 'Right.')}</b> ${L(`В партии было <b>${esc(SN(e.playedSan))}</b>.`, `The game had <b>${esc(e.playedSan)}</b>.`)} ${esc(why)}</p>`
+      : `<p><b>${L('Зевок.', 'Blunder.')}</b> ${esc(why)} ${L(`Надо было <b>${esc(SN(e.bestSan))}</b>.`, `<b>${esc(e.bestSan)}</b> was right.`)}</p>`;
+    $('#after').innerHTML = `<p class="bcq"><span class="muted small">${L('Спроси себя:', 'Ask yourself:')}</span> <b>${esc(BCQ()[qi])}</b></p>
       <button class="btn big" id="nx">${day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить', 'Finish')}</button>`;
     $('#nx').onclick = () => { day.idx++; save(); day.idx < day.ids.length ? bcCard() : finish(); };
     $('#nx').focus({ preventScroll: true });
@@ -1935,14 +1926,13 @@ function finishView() {
   const unseen = unseenCount();
   const steps = planSteps(), next = steps.find(x => !x.done);
   const kick = day.isBC ? L('Проверка пройдена', 'Blunder check done') : day.isDaily ? L('Новые задачи решены', 'New puzzles done') : day.extra ? L('Задачи решены', 'Puzzles done') : L('Урок дня пройден', 'Today\'s lesson is done');
-  const rule = day.isBC ? L('Перед каждым ходом: что атакует его ход и что он сможет взять после моего?', 'Before every move: what does their move attack, and what can they take after mine?') : top ? C.CATS[top.cat].rule : C.CATS.missed.rule;
+  const rule = day.isBC ? L('Перед ходом: что атакует его ход и что он возьмёт после моего?', 'Before moving: what does their move attack, and what can they take after mine?') : top ? C.CATS[top.cat].rule : C.CATS.missed.rule;
   shell(`<section class="band done"><div class="card focus">
     <p class="kicker">${kick}${streakNow() ? ' · ' + L(`серия ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')}`, `${streakNow()}-day streak`) : ''}</p>
     <h2>${day.isBC ? L(`${day.first} из ${day.ids.length} — без зевка`, `${day.first} of ${day.ids.length} without a blunder`) : L(`${day.first} из ${day.ids.length} — с первой попытки`, `${day.first} of ${day.ids.length} on the first try`)}</h2>
-    <p class="big">${L('В следующей партии держи в голове:', 'In your next game, keep in mind:')}</p>
     <p class="rule">${esc(rule)}</p>
     ${next ? `<button class="btn big" id="nxs">${L(`Дальше: шаг ${steps.indexOf(next) + 1} — ${esc(next.t.toLowerCase())}`, `Next: step ${steps.indexOf(next) + 1}, ${esc(next.t.toLowerCase())}`)}</button>`
-      : `<p>${L('План на сегодня выполнен ✓ Завтра будет новый. Сыграй пару партий и нажми «Обновить партии».', "Today's plan is done ✓ A new one comes tomorrow. Play a few games and press Refresh games.")}</p>
+      : `<p>${L('План выполнен ✓ Новый — завтра.', "Plan done ✓ A new one tomorrow.")}</p>
     <button class="btn big ghost" id="more">${day.isDaily ? L('Ещё 5 задач', '5 more puzzles') : unseen ? L('Ещё из моих партий', 'More from my games') : L('Повторить трудные', 'Repeat the hard ones')}</button>`}
     <button class="btn big ghost" id="h">${L('На главную', 'Home')}</button></div></section>`, () => finishView());
   $('#h').onclick = () => home();
