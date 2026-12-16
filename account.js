@@ -118,8 +118,9 @@ function setChess(name) {
 const POSMAX = 4000;
 function posKey(id) { let x = 2166136261; id = String(id); for (let i = 0; i < id.length; i++) { x ^= id.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0).toString(36); }
 let posQ = LSg('rh:posq', {}) || {}, posT = null;
-function markPos(id, date, st) {
-  const k = posKey(id), v = String(date) + '|' + st;
+// value: date first shown | state (s shown, w to review, k solved) | box | due | last answer | shard | lichess id
+function markPos(id, date, st, extra) {
+  const k = posKey(id), v = [String(date), st].concat(extra || []).join('|').replace(/\|+$/, '');
   if ((doc && doc.pos && doc.pos[k] === v) || posQ[k] === v) return;
   posQ[k] = v; LSs('rh:posq', posQ);
   clearTimeout(posT); posT = setTimeout(flushPos, 1200);
@@ -127,7 +128,8 @@ function markPos(id, date, st) {
 function flushPos() {
   if (!user || !db) return;
   const keys = Object.keys(posQ); if (!keys.length) return;
-  if (Object.keys((doc && doc.pos) || {}).length + keys.length > POSMAX) return;
+  const have = (doc && doc.pos) || {}; // an update of a key already there does not grow the map
+  if (Object.keys(have).length + keys.filter(k => !(k in have)).length > POSMAX) return;
   const q = posQ; posQ = {}; LSs('rh:posq', posQ);
   db.collection('users').doc(user.uid).set({ pos: q }, { merge: true })
     .catch(e => { posQ = Object.assign(q, posQ); LSs('rh:posq', posQ); console.warn('rh: pos save failed', e && e.code); });

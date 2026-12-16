@@ -1,0 +1,28 @@
+name: puzzle shards
+# Builds pz/ (lichess puzzle database sample, CC0) and commits it to the branch that was pushed.
+# Run it by pushing to the branch pzdb (or by hand from the Actions tab).
+on:
+  workflow_dispatch:
+  push:
+    branches: [pzdb]
+    paths: ['tools/pzdb.py', '.github/workflows/pzdb.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: build shards
+        run: |
+          sudo apt-get install -y zstd >/dev/null
+          rm -rf pz
+          curl -sSL https://database.lichess.org/lichess_db_puzzle.csv.zst | zstd -dc | python3 tools/pzdb.py
+          du -sh pz
+      - name: commit
+        run: |
+          git config user.name "rapidhomies bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add pz
+          git diff --cached --quiet || git commit -m "puzzle shards from the lichess database"
+          git push
