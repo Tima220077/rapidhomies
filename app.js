@@ -938,7 +938,6 @@ function bcCard() {
   const flip = e.color === 'b', token = {};
   const alive = () => token === cardToken && $('#bcmsg');
   const hl0 = e.prev ? { [e.prev.slice(0, 2)]: 'last', [e.prev.slice(2, 4)]: 'last' } : {};
-  const qi = bcQi(e);
   shell(`<header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
     <div class="dots">${day.ids.map((_, i) => `<span class="${i < day.idx ? 'on' : i === day.idx ? 'cur' : ''}"></span>`).join('')}</div></header>
   <section class="band lesson bc">
@@ -946,7 +945,7 @@ function bcCard() {
     <h2>${L('Один ход — зевок. Какой сыграешь?', 'One move is a blunder. Which do you play?')}</h2>
     <div class="play"><div class="pcol"><div class="bwrap">${EVBAR.replace('class="evbar"', 'class="evbar" style="visibility:hidden"')}<div id="bd"></div></div></div>
       <div class="side">
-        <p class="meta">${L(`Ты — <b>${flip ? 'чёрные' : 'белые'}</b> · ход ${e.moveNo}`, `You are <b>${flip ? 'Black' : 'White'}</b> · move ${e.moveNo}`)}<br><span class="muted small">vs ${esc(e.opponent || '?')}, ${esc(fmtDate(e.date))}${e.prevSan ? ' · ' + L('соперник сыграл', 'opponent played') + ' <b>' + esc(SN(e.prevSan)) + '</b>' : ''}</span></p>
+        <p class="meta">${L(`Ты <b>${flip ? 'чёрными' : 'белыми'}</b>`, `You are <b>${flip ? 'Black' : 'White'}</b>`)}${e.prevSan ? ' · ' + L('соперник сыграл', 'they played') + ' <b>' + esc(SN(e.prevSan)) + '</b>' : ''}</p>
         <div class="bcopts">${opts.map((o, k) => `<button class="bco ${k ? 'b' : 'a'}" data-k="${k}"><i>${k ? 'B' : 'A'}</i><b>${esc(SN(o.san).replace(/[+#]+$/, ''))}</b></button>`).join('')}</div>
         <div id="bcmsg" class="msg" aria-live="polite"></div>
         <div id="after"></div></div></div>
@@ -978,14 +977,16 @@ function bcCard() {
       try { ch.move({ from: e.replyUci.slice(0, 2), to: e.replyUci.slice(2, 4), promotion: e.replyUci[4] || 'q' }); } catch (err) {}
       paintBoard($('#bd'), ch.fen(), { flip, hl: { [e.replyUci.slice(0, 2)]: 'from', [e.replyUci.slice(2, 4)]: 'bad' } });
     }
-    const why = plainWhy(e, true);
+    const why = plainWhy(e, true), pm = L(SN(e.playedSan), e.playedSan);
     $('#bcmsg').className = 'msg ' + (o.ok ? 'ok' : 'bad');
     $('#bcmsg').innerHTML = o.ok
-      ? `<p><b>${L('Верно.', 'Right.')}</b> ${L(`В партии было <b>${esc(SN(e.playedSan))}</b>.`, `The game had <b>${esc(e.playedSan)}</b>.`)} ${esc(why)}</p>`
-      : `<p><b>${L('Зевок.', 'Blunder.')}</b> ${esc(why)} ${L(`Надо было <b>${esc(SN(e.bestSan))}</b>.`, `<b>${esc(e.bestSan)}</b> was right.`)}</p>`;
-    $('#after').innerHTML = `<p class="bcq"><span class="muted small">${L('Спроси себя:', 'Ask yourself:')}</span> <b>${esc(BCQ()[qi])}</b></p>
-      <button class="btn big" id="nx">${day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить', 'Finish')}</button>`;
-    $('#nx').onclick = () => { day.idx++; save(); day.idx < day.ids.length ? bcCard() : finish(); };
+      ? `<p><b>${L('Верно.', 'Right.')}</b> ${why && !why.includes(pm) ? L(`<b>${esc(pm)}</b> — зевок: `, `<b>${esc(pm)}</b> was the blunder: `) : ''}${esc(why)}</p>`
+      : `<p><b>${L('Зевок.', 'Blunder.')}</b> ${why ? esc(why) : L(`Лучше <b>${esc(SN(e.bestSan))}</b>.`, `<b>${esc(e.bestSan)}</b> was better.`)}</p>`;
+    $('#after').innerHTML = `<div class="nxbar"><button class="btn big" id="nx">${day.idx + 1 < day.ids.length ? L('Дальше', 'Next') : L('Закончить', 'Finish')}</button></div>`;
+    let gone = false;
+    const next = () => { if (gone) return; gone = true; day.idx++; save(); day.idx < day.ids.length ? bcCard() : finish(); };
+    $('#nx').onclick = next;
+    const bd = $('#bd'); bd.classList.add('tapnext'); bd.onclick = next; // after the answer a tap on the board = Next
     $('#nx').focus({ preventScroll: true });
   });
 }
@@ -1408,7 +1409,7 @@ async function runPuzzle(P) {
   const eng = { get ready() { return getEngine().ready; }, analyse: (f, o) => getEngine().analyse(f, o) };
   // Limits for what a person waits on. A puzzle with a known solution never waits for the engine at all;
   // otherwise a search stops after `ms`, and if the engine is still starting or busy, the screen goes on without it.
-  const QUICK = { ready: 3000, step0: 1200, reply: 700, check: 900, finish: 1200, slack: 1500 };
+  const QUICK = { ready: 3000, step0: 1500, reply: 1000, check: 1500, finish: 1500, slack: 1500 };
   const quickAnalyse = (f, o, ms) => within(eng.analyse(f, Object.assign({ token, ms }, o)), ms + QUICK.slack, { lines: [], late: true });
   let engUp = false; // a wrong move is explained with the engine only once it is up; nobody waits for it to start
   if (!P.noEngine) getEngine().ready.then(() => { engUp = true; }, () => {}); // warm up in the background
