@@ -2537,7 +2537,7 @@ function trainer(famName, color, startFen, startLine) {
     if (!book.length) return L(`Книга закончилась на ${Math.ceil(st.hist.length / 2)}-м ходу.`, `The book ends at move ${Math.ceil(st.hist.length / 2)}.`) + (startFen ? '' : L(' Кнопка «🎓 Учить отсюда» вверху сделает курс с этой позиции, дальше ходы Stockfish.', ' «🎓 Learn from here» at the top makes a course from this position, with Stockfish moves after the book.'));
     if (st.mode === 'drill') return myTurn ? L('Твой ход по теории.', 'Your book move.') : L('Соперник думает…', 'Opponent is thinking…');
     if (st.mode === 'watch') return L('Выбери вариант.', 'Pick a line.');
-    return L(`Ход ${turn === 'w' ? 'белых' : 'чёрных'}. Зелёная стрелка — главный ход. Можно сыграть любой ход на доске или нажать вариант ниже.`, `${turn === 'w' ? 'White' : 'Black'} to move. Green arrow: the main move. Play any move on the board or tap one below.`);
+    return L(`Ход ${turn === 'w' ? 'белых' : 'чёрных'}. Стрелка — главный ход; можно любой из вариантов ниже.`, `${turn === 'w' ? 'White' : 'Black'} to move. Arrow: the main move; or pick one below.`);
   }
   async function play(u, slid) {
     if (st.busy || !alive()) return;
