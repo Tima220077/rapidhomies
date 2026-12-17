@@ -628,6 +628,7 @@ function home(note) {
       <div class="drow calc"><span>${L('Ошибки расчёта', 'Calculation mistakes')}<small>${L('нужно было считать', 'needed calculation')}</small></span><b>${nAll - nTech}</b><i style="--w:${Math.round((nAll - nTech) / nAll * 100)}%"></i></div></div>
     <p class="dfix"><b>${L('Как исправить', 'How to fix it')}:</b> ${L('зевки — 3 секунды проверки перед каждым ходом (шаг «Проверка перед ходом»). Ошибки расчёта — досчитывай до конца: что он ответит на мой ход (шаг «Урок»).', 'blunders: a 3-second check before every move (the "Blunder check" step). Calculation mistakes: calculate to the end, what will they reply to my move (the "Lesson" step).')}</p>
   </div></section>` : ''}
+  ${nAll ? weekHTML(T3) : ''}
   ${T3.length ? `<section class="band"><div class="card focus">
     <p class="kicker">${L('Над чем работаем', 'What we work on')}</p>
     <h2>${T3.length === 1 ? L('Твоя главная ошибка', 'Your main mistake') : L(`${T3.length} ошибки, которые ты повторяешь`, `${T3.length} mistakes you keep repeating`)}</h2>
@@ -658,6 +659,7 @@ function home(note) {
   <footer class="band foot"><details><summary>${L('Источники и данные', 'Credits and data')}</summary><p>${L('Оценки позиций', 'Position evaluations')}: <a href="https://stockfishchess.org" target="_blank" rel="noopener">Stockfish 18</a> (GPLv3), ${L('прямо в твоём браузере. Исходный код движка', 'right in your browser. Engine source code')}: <a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noopener">stockfish.js</a>. ${L('Фигуры', 'Pieces')}: Colin M.L. Burnett, CC BY-SA 3.0. ${L('Партии: публичный API Chess.com. Новые задачи: открытая база lichess.org (CC0). Дебюты: lichess-org/chess-openings (CC0). Данные хранятся только на этом устройстве.', 'Games: the public Chess.com API. New puzzles: the open lichess.org database (CC0). Openings: lichess-org/chess-openings (CC0). Your data stays on this device only.')} <button class="link" id="wipe">${L('Удалить мои данные', 'Delete my data')}</button></p></details></footer>`, () => home(note));
 
   $('#go').onclick = () => (next ? next.go() : extraLesson());
+  if (nAll) weekWire(T3);
   document.querySelectorAll('.pst').forEach(b => b.onclick = () => { const st = steps.find(x => x.k === b.dataset.k); if (st) st.go(); });
   document.querySelectorAll('.t3b').forEach(b => b.onclick = () => {
     const t = T3[+b.dataset.i], pan = b.nextElementSibling, open = pan.hidden;
@@ -873,6 +875,59 @@ const FIXES = () => ({
   grab: L('Тебе отдают фигуру? Сначала найди, что он сделает после взятия.', 'Something offered for free? First find what they do after you take.'),
 });
 const fixOf = t => { const k = FIXK[t.key] || t.key.replace(/^[pw]:/, ''); return FIXES()[k] || (t.rule ? L(`Перед каждым ходом спроси себя: «${t.rule}» Нашёл проблему — ищи другой ход.`, `Before every move ask: "${t.rule}" Found a problem? Pick another move.`) : ''); };
+// ---------------- why the rating drops + a personal 7-day plan ----------------
+// Rating trend in the time control played most, and which repeated mistake shows up in the lost games.
+function eloWhy(T3) {
+  const me = (S.user || '').toLowerCase(), hv = (pgn, k) => { const m = pgn.match(new RegExp('\\[' + k + ' "([^"]*)"\\]')); return m ? m[1] : ''; };
+  const gs = Object.entries(S.games).filter(([, x]) => x.pgn).map(([id, x]) => {
+    const w = hv(x.pgn, 'White').toLowerCase() === me, r = hv(x.pgn, 'Result');
+    return { id, tc: x.tc, end: x.end || 0, elo: +hv(x.pgn, w ? 'WhiteElo' : 'BlackElo') || 0, lost: r === (w ? '0-1' : '1-0') };
+  });
+  const cnt = {}; for (const g of gs) cnt[g.tc] = (cnt[g.tc] || 0) + 1;
+  const tc = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a])[0];
+  const last = gs.filter(g => g.tc === tc && g.elo).sort((a, b) => a.end - b.end).slice(-30);
+  if (last.length < 5) return null;
+  const from = last[0].elo, to = last[last.length - 1].elo, lost = last.filter(g => g.lost);
+  const evs = lessonEvents(true), ids = new Set(lost.map(g => g.id));
+  let best = null;
+  for (const t of T3) { const n = new Set(evs.filter(e => ids.has(e.gameId) && t.pred(e)).map(e => e.gameId)).size; if (n && (!best || n > best.n)) best = { t, n }; }
+  const tcn = { rapid: L('рапиде', 'rapid'), blitz: L('блице', 'blitz'), bullet: L('пуле', 'bullet'), daily: L('заочных', 'daily') }[tc] || tc;
+  return { from, to, n: last.length, tcn, lost: lost.length, best };
+}
+function weekPlan(T3) {
+  const t = i => T3[i % Math.max(1, T3.length)];
+  const tr = x => () => trainList(lessonEvents(true).filter(x.pred).sort((a, b) => byStrong(a, b) || b.date - a.date), x.title);
+  const d = [];
+  if (T3.length) d.push({ t: t(0).title, h: fixOf(t(0)), go: tr(t(0)) });
+  if (T3.length > 1) d.push({ t: t(1).title, h: fixOf(t(1)), go: tr(t(1)) });
+  if (T3.length > 2) d.push({ t: t(2).title, h: fixOf(t(2)), go: tr(t(2)) });
+  d.push({ t: L('Проверка перед ходом', 'Blunder check'), h: L('Заметь зевок до хода: 3 секунды на его шахи и взятия.', 'Spot the blunder before you move: 3 seconds on their checks and captures.'), go: blunderCheck });
+  if (T3.length) d.push({ t: L('Повтор: ', 'Review: ') + t(0).title.toLowerCase(), h: L('Позиции, где ты ошибся, вернутся. Реши их с первой попытки.', 'The positions you got wrong come back. Solve them on the first try.'), go: tr(t(0)) });
+  d.push({ t: L('5 задач на твои темы', '5 puzzles on your themes'), h: L('Новые позиции на те же ошибки.', 'New positions on the same mistakes.'), go: () => dailyPuzzles(false) });
+  while (d.length < 6) d.push({ t: L('Урок на твои ошибки', 'Lesson on your mistakes'), h: L('6 позиций из твоих партий.', '6 positions from your games.'), go: lesson });
+  d.push({ t: L('Сыграй 3 партии и обнови', 'Play 3 games, then refresh'), h: L('Играй с привычкой из дня 1. Потом нажми «Начать» — посмотрим, стало ли ошибок меньше.', 'Play with the habit from day 1. Then press Start and we will see if there are fewer mistakes.'), go: () => begin(S.user, { update: true }), now: true });
+  return d.slice(0, 7);
+}
+function weekHTML(T3) {
+  const W = S.week || (S.week = { start: today(), done: {} });
+  const days = weekPlan(T3), cur = days.findIndex((x, i) => !W.done[i + 1]);
+  const why = eloWhy(T3);
+  const wl = why ? (why.to < why.from
+    ? L(`Почему падает рейтинг (${why.from} → ${why.to} в ${why.tcn}): `, `Why your rating drops (${why.from} → ${why.to} in ${why.tcn}): `)
+    : L(`Рейтинг в ${why.tcn}: ${why.from} → ${why.to}. Где теряешь очки: `, `${why.tcn} rating: ${why.from} → ${why.to}. Where you lose points: `))
+    + (why.best ? L(`в ${why.best.n} из ${why.lost} проигранных партий — «${why.best.t.title.toLowerCase()}».`, `in ${why.best.n} of ${why.lost} lost games: "${why.best.t.title.toLowerCase()}".`) : L('проигрыши в основном из-за ошибок выше.', 'mostly the mistakes above.')) : '';
+  return `<section class="band"><div class="card week">
+    <p class="kicker">${L('Твой план на неделю', 'Your plan for the week')} · ~10 ${L('мин в день', 'min a day')}</p>
+    ${wl ? `<p class="why">${esc(wl)}</p>` : ''}
+    ${cur < 0 ? `<h2>${L('Неделя пройдена ✓', 'Week done ✓')}</h2><button class="btn" id="wknew">${L('Новая неделя', 'New week')}</button>` : ''}
+    <ol class="wk">${days.map((x, i) => `<li class="${W.done[i + 1] ? 'done' : i === cur ? 'cur' : ''}"><span class="wn">${W.done[i + 1] ? '✓' : i + 1}</span><div><b>${L('День', 'Day')} ${i + 1}. ${esc(x.t)}</b>${i === cur ? `<p>${esc(x.h)}</p><button class="btn small" id="wkgo">▶ ${L('Начать', 'Start')}</button>` : ''}</div></li>`).join('')}</ol>
+  </div></section>`;
+}
+function weekWire(T3) {
+  const days = weekPlan(T3), W = S.week, cur = days.findIndex((x, i) => !W.done[i + 1]);
+  if ($('#wkgo')) $('#wkgo').onclick = () => { const x = days[cur]; if (x.now) { W.done[cur + 1] = today(); save(); } else { W.pend = cur + 1; save(); } x.go(); };
+  if ($('#wknew')) $('#wknew').onclick = () => { S.week = { start: today(), done: {} }; save(); home(); };
+}
 let T3C = null;
 function topThree() {
   const evs = lessonEvents(true);
@@ -2124,6 +2179,7 @@ function streakNow() { if (window.RHA) return window.RHA.streakNow(); const s = 
 
 function finish() {
   const day = sess(); day.finished = true;
+  if (S.week && S.week.pend) { S.week.done[S.week.pend] = today(); S.week.pend = null; }
   if (window.RHA) window.RHA.track({ finished: true });
   if (day.isDaily || day.isBC) { save(); return finishView(); }
   if (day.extra) S.log = (S.log || []).concat([{ date: day.date, total: day.ids.length, first: day.first, x: 1 }]);
