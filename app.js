@@ -2246,7 +2246,9 @@ function finishView() {
   const td = S.td && S.td.date === today() && S.td.mark ? S.td : null;
   const tp = td ? tdParts(td.n, topThree()) : [], next = tp.find(x => !td.done[x.k]), fin = td && !next;
   const kick = day.isBC ? L('Проверка пройдена', 'Blunder check done') : day.isDaily ? L('Новые задачи решены', 'New puzzles done') : day.extra ? L('Задачи решены', 'Puzzles done') : L('Урок дня пройден', 'Today\'s lesson is done');
-  const rule = day.isBC ? L('Перед ходом: что атакует его ход и что он возьмёт после моего?', 'Before moving: what does their move attack, and what can they take after mine?') : top ? C.CATS[top.cat].rule : C.CATS.missed.rule;
+  // the rule the lesson itself showed (most common among its positions), not the overall top mistake
+  const sessRule = () => { const all = allEvents(), n = {}; day.ids.forEach(id => { const e = all.find(x => x.id === id); if (e) { const r = ruleOf(e); n[r] = (n[r] || 0) + 1; } }); const k = Object.keys(n).sort((a, b) => n[b] - n[a])[0]; return k || null; };
+  const rule = day.isBC ? L('Перед ходом: что атакует его ход и что он возьмёт после моего?', 'Before moving: what does their move attack, and what can they take after mine?') : (!day.isDaily && sessRule()) || (top ? C.CATS[top.cat].rule : C.CATS.missed.rule);
   shell(`<section class="band done"><div class="card focus">
     <p class="kicker">${kick}${streakNow() ? ' · ' + L(`серия ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')}`, `${streakNow()}-day streak`) : ''}</p>
     <h2>${day.isBC ? L(`${day.first} из ${day.ids.length} — без зевка`, `${day.first} of ${day.ids.length} without a blunder`) : L(`${day.first} из ${day.ids.length} — с первой попытки`, `${day.first} of ${day.ids.length} on the first try`)}</h2>
