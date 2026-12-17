@@ -1768,9 +1768,9 @@ async function runPuzzle(P) {
     if (!alive()) return;
     const first = st.firstOk && !st.hint;
     const note = P.onDone(st.firstOk, first);
-    const lines = st.lines0 || (P.solution ? [{ cp: null, mate: P.mateIn || null, pv: P.solution }] : P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
-    const bestSan = lines && lines[0] ? C.uciToSan(P.fen, lines[0].pv[0]) : '';
-    const why = st.lines0 ? C.whyBest(P.fen, st.lines0, P.whyCtx || {}) : [];
+    const lines = (st.lines0 && st.lines0.length ? st.lines0 : null) || (P.solution ? [{ cp: null, mate: P.mateIn || null, pv: P.solution }] : P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
+    const bestSan = (lines && lines[0] ? C.uciToSan(P.fen, lines[0].pv[0]) : '') || (st.played[0] ? C.uciToSan(P.fen, st.played[0]) : '');
+    const why = st.lines0 && st.lines0.length ? C.whyBest(P.fen, st.lines0, P.whyCtx || {}) : [];
     const pi = lines && lines[0] ? C.puzzleInfo(P.fen, lines[0].pv, lines[0].mate, P.whyCtx && P.whyCtx.prevFen, P.prev) : null;
     if (P.steps > 1 || st.played.length > 1) say(st.firstOk ? L('<b>Отлично, вся комбинация найдена!</b>', '<b>Great, you found the whole sequence!</b>') : L('Комбинация показана до конца.', 'The whole sequence is shown.'), st.firstOk ? 'ok' : 'mid');
     // phone focus mode: the board keeps its size and place; the free analysis board opens only on request
@@ -1801,7 +1801,7 @@ async function runPuzzle(P) {
     const xline = solved ? st.played.slice() : (lines && lines[0] ? lines[0].pv.slice(0, 10) : st.played.slice());
     const openXp = () => xpOpen({ fen: P.fen, flip: P.flip, me: new Chess(P.fen).turn(), lastMove: P.prev, line: xline, at: solved ? st.played.length : 0 });
     // v64: a shown answer stays on the board with its arrow; the free board opens only on «Разобрать»
-    if (st.lastShown) { const u = st.lastShown; draw({ [u.slice(0, 2)]: 'hint', [u.slice(2, 4)]: 'hint' }); setArrows($('#bd'), [{ uci: u, c: 'best' }], P.flip); }
+    if (st.lastShown) { const u = st.lastShown; draw({ [u.slice(0, 2)]: 'last', [u.slice(2, 4)]: 'last' }); setArrows($('#bd'), [{ uci: u, c: 'best' }], P.flip); }
     if (!phone && !P.noEngine && !st.lastShown) openXp();
     else if ($('#xpo')) $('#xpo').onclick = () => {
       if (XP) { xpClose(); $('#xpo').textContent = '🔍 ' + L('Разобрать на доске', 'Explore on the board'); return; }
