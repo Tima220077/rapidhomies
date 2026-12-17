@@ -383,7 +383,8 @@ function fitBoard() {
   const sec = pc.parentElement.parentElement, cs = getComputedStyle(sec);
   const w = sec.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 28 - 32 - 300;
   const h = window.innerHeight - (pc.getBoundingClientRect().top + window.scrollY) - 20;
-  const s = Math.round(Math.max(320, Math.min(w, h, 1000))) + 'px';
+  const ev = pc.querySelector('.evbar') ? 0 : 28; // no eval bar: the board takes the whole column
+  const s = Math.round(Math.max(320, Math.min(w, h - ev, 1000))) + 'px';
   if (r.style.getPropertyValue('--dbs') !== s) r.style.setProperty('--dbs', s);
 }
 window.addEventListener('resize', () => requestAnimationFrame(fitBoard));
