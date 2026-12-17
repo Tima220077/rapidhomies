@@ -1493,7 +1493,7 @@ async function runPuzzle(P) {
   const say = (html, cls) => { const m = $('#msg'); if (!m) return; m.className = 'msg ' + (cls || ''); m.innerHTML = html; };
   const buttons = on => { if ($('#hint')) { $('#hint').disabled = !on; $('#show').disabled = !on; } };
   const stepbar = () => { const b = $('#stepbar'); if (b) [...b.children].forEach((s, i) => { s.className = i < st.step ? 'on' : i === st.step ? 'cur' : ''; }); };
-  const slide = uci => slideMove(uci, $('#bd'));
+  const slide = (uci, ms) => slideMove(uci, $('#bd'), ms);
   const apply = uci => { const ch = new Chess(st.fen); const mv = ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' }); st.fen = ch.fen(); st.last = uci; st.played.push(uci); return mv; };
   draw();
   // always talk to the live engine (a crashed one is replaced by getEngine)
@@ -1536,17 +1536,17 @@ async function runPuzzle(P) {
     else if (onPv) rep = st.pv[st.played.length];
     else { try { const r = await quickAnalyse(st.fen, { nodes: 120000, multipv: 1 }, QUICK.reply); rep = r.lines[0] && r.lines[0].pv[0]; } catch (err) {} }
     if (!rep || !alive()) return false;
-    await sleep(250);
+    await sleep(400);
     if (!alive()) return false;
-    await slide(rep);
+    await slide(rep, 450);
     if (!alive()) return false;
     let mv; try { mv = apply(rep); } catch (e) { return false; }
     draw(); st.oppSan = mv.san;
     return true;
   }
-  async function accept(uci, slid) {
-    st.busy = true;
-    if (!slid) { await slide(uci); if (!alive()) return; }
+  async function accept(uci, slid, shown) {
+    st.busy = true; st.lastShown = shown ? uci : null;
+    if (!slid) { await slide(uci, shown ? 750 : undefined); if (!alive()) return; }
     let mv; try { mv = apply(uci); } catch (e) { return finish(); }
     st.sel = null; draw();
     st.step++; stepbar();
@@ -1554,6 +1554,7 @@ async function runPuzzle(P) {
     const solEnd = P.solution && st.step * 2 - 1 >= P.solution.length;
     if (st.step >= P.steps || ch.isGameOver() || solEnd) return finish();
     st.busy = true; buttons(false);
+    if (shown) { draw(); setArrows($('#bd'), [{ uci, c: 'best' }], P.flip); await sleep(1600); if (!alive()) return; } // let the shown move sink in before the reply
     const ok = await opponentReply();
     if (!alive()) return;
     if (!ok || new Chess(st.fen).isGameOver()) return finish();
@@ -1663,10 +1664,11 @@ async function runPuzzle(P) {
     const san = C.uciToSan(st.fen, st.best);
     say(L(`Лучший ход: <b>${esc(san)}</b>.`, `Best move: <b>${esc(san)}</b>.`), 'mid');
     st.busy = true; buttons(false);
-    draw({ [st.best.slice(0, 2)]: 'hint' });
-    await sleep(450);
+    // v64: the answer is shown, not flown: arrow + both squares first, then a slow slide, and it stays on the board
+    draw({ [st.best.slice(0, 2)]: 'hint', [st.best.slice(2, 4)]: 'hint' }); setArrows($('#bd'), [{ uci: st.best, c: 'best' }], P.flip);
+    await sleep(1300);
     if (!alive()) return;
-    return accept(st.best);
+    return accept(st.best, false, true);
   }
   // After the answer: the board plays the best line on by itself, so you SEE what the move wins.
   // pre-play the best line: what it wins (material, mate), cut where the material stops changing
@@ -1789,7 +1791,7 @@ async function runPuzzle(P) {
       <p class="verdict">${first ? '✅ ' : ''}${P.oppView ? L('Сильнейший ход соперника', "Opponent's strongest move") : L('Лучший ход', 'Best move')}: <b>${esc(SN(bestSan))}</b></p>
       ${lines && lines[0] ? resultHTML(lines[0]) : ''}
       <button class="btn big" id="next">${P.nextLabel}</button>
-      ${phone && !P.noEngine ? `<button class="btn ghost xpbtn" id="xpo">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button>` : ''}
+      ${(phone || st.lastShown) && !P.noEngine ? `<button class="btn ghost xpbtn" id="xpo">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button>` : ''}
       ${moreHTML}</div>`;
     rerender = null;
     $('#next').onclick = () => P.onNext();
@@ -1798,7 +1800,9 @@ async function runPuzzle(P) {
     const solved = !st.shown && st.played.length;
     const xline = solved ? st.played.slice() : (lines && lines[0] ? lines[0].pv.slice(0, 10) : st.played.slice());
     const openXp = () => xpOpen({ fen: P.fen, flip: P.flip, me: new Chess(P.fen).turn(), lastMove: P.prev, line: xline, at: solved ? st.played.length : 0 });
-    if (!phone && !P.noEngine) openXp();
+    // v64: a shown answer stays on the board with its arrow; the free board opens only on «Разобрать»
+    if (st.lastShown) { const u = st.lastShown; draw({ [u.slice(0, 2)]: 'hint', [u.slice(2, 4)]: 'hint' }); setArrows($('#bd'), [{ uci: u, c: 'best' }], P.flip); }
+    if (!phone && !P.noEngine && !st.lastShown) openXp();
     else if ($('#xpo')) $('#xpo').onclick = () => {
       if (XP) { xpClose(); $('#xpo').textContent = '🔍 ' + L('Разобрать на доске', 'Explore on the board'); return; }
       openXp(); $('#xpo').textContent = '✕ ' + L('Закрыть разбор', 'Close');
