@@ -607,7 +607,7 @@ function home(note) {
   const few = dna.items.filter(i => !i.enough && i.cat !== 'time' && i.k > 0).map(i => C.CATS[i.cat].short.toLowerCase());
 
   shell(`
-  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div><button class="btn ghost small" id="opn2">♟ ${L('Дебюты', 'Openings')}</button>
+  <header class="top band"><p class="brand mini"><i></i>rapidhomies</p><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div><button class="btn ghost small" id="opn2">♟ ${L('Дебюты', 'Openings')}</button>
 </header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
   ${tcLine() ? `<p class="band tcline">${esc(tcLine())}</p>` : ''}
