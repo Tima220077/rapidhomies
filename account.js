@@ -554,5 +554,6 @@ document.addEventListener('DOMContentLoaded', pill);
 if (document.readyState !== 'loading') setTimeout(pill, 0);
 
 window.RHA = { track, seed, setChess, streakNow, nudge, refresh: () => { pill(); if (sheetOpen()) { const v = document.querySelector('.rh-steps') ? 'ios' : undefined; sheet(v); } }, open: () => sheet(), signedIn: () => !!user, enabled: ON, posKey, markPos, pos: () => (doc && doc.pos) || {} };
+window.RHA.install = install; window.RHA.canInstall = canInstall;
 window.RHA.markOp = markOp; window.RHA.op = () => ({ op: (doc && doc.op) || {}, opc: (doc && doc.opc) || {} });
 })();
