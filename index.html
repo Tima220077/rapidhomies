@@ -14,7 +14,7 @@
 <meta property="og:type" content="website"><meta property="og:site_name" content="rapidhomies"><meta property="og:title" content="rapidhomies — шахматный тренер"><meta property="og:description" content="Шахматный тренер на твоих ошибках: задачи и уроки из твоих партий."><meta property="og:url" content="https://rapidhomies.vercel.app/"><meta property="og:image" content="https://rapidhomies.vercel.app/icons/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://rapidhomies.vercel.app/icons/og.png">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=65"><link rel="stylesheet" href="account.css?v=65">
+<link rel="stylesheet" href="explore.css?v=66"><link rel="stylesheet" href="account.css?v=66">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -597,16 +597,55 @@ a,.link,.rh-link{color:var(--ink)}
 #see.lesson>.play>.side>.meta2{margin-top:auto;padding-top:12px}
 }
 
+
+/* v66: main menu like Chess.com / Lichess. Left column on computers, tab bar at the bottom on phones */
+.sidenav{position:fixed;z-index:20;background:var(--card);display:flex}
+.snav{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:12px;color:var(--muted);font-weight:700;border-radius:12px}
+.snav svg{width:24px;height:24px;flex:none;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.snav.on{color:var(--ink)}.snav.on svg{stroke-width:2.4}
+.snav:focus-visible{outline:3px solid var(--ink)}
+.sidenav .snb{display:none}
+@media (min-width:901px){
+ body.hasnav{padding-left:236px}
+ .sidenav{top:0;left:0;bottom:0;width:236px;flex-direction:column;gap:4px;padding:22px 14px;border-right:1px solid var(--line)}
+ .sidenav .snb{display:flex;margin:0 0 22px 12px;font-size:17px}
+ .snav{padding:12px 14px;font-size:17px}
+ .snav:hover{background:var(--g2);color:var(--ink)}.snav.on{background:var(--g2)}
+}
+@media (max-width:900px){
+ body.hasnav #app{padding-bottom:calc(90px + env(safe-area-inset-bottom))}
+ .sidenav{left:0;right:0;bottom:0;justify-content:space-around;border-top:1px solid var(--line);padding:4px 4px calc(4px + env(safe-area-inset-bottom))}
+ .snav{flex:1;flex-direction:column;gap:3px;justify-content:center;min-height:58px;font-size:12px;text-align:center;line-height:1.15}
+}
+/* v66: training of the day */
+.tdp{list-style:none;padding:0;margin:8px 0 16px;display:grid;gap:8px}
+.tdp li{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:14px;box-shadow:0 0 0 1px var(--line)}
+.tdp .pn{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:.9rem;box-shadow:0 0 0 1.5px var(--line);color:var(--muted)}
+.tdp .pt{flex:1;min-width:0}.tdp .pt b{display:block;font-weight:700}.tdp .pt small{display:block;color:var(--muted);font-size:.85rem;margin-top:2px}
+.tdp li.cur{box-shadow:0 0 0 2px var(--ink)}.tdp li.cur .pn{background:var(--ink);color:var(--on-g);box-shadow:none}
+.tdp li.ok{opacity:.55}.tdp li.ok .pn{background:#1a7f50;color:#fff;box-shadow:none}.tdp li.ok .pt b{text-decoration:line-through}
+.wkdots{list-style:none;padding:0;margin:20px 0 6px;display:flex;gap:4px}
+.wkdots li{flex:1;display:grid;place-items:center}
+.wkdots span{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font-size:.85rem;font-weight:800;box-shadow:0 0 0 1.5px var(--line);color:var(--muted)}
+.wkdots li.ok span{background:#1a7f50;color:#fff;box-shadow:none}
+.wkdots li.now span{box-shadow:0 0 0 2.5px var(--ink);color:var(--ink)}
+.wkt{margin:6px 0 0;text-align:center}
+.pgh{font-size:28px;margin:0 0 2px;letter-spacing:-.02em}
+/* v66: my mistakes */
+.cost h2{margin-bottom:8px}
+.mk h2{margin-bottom:4px}
+.mk .fixl{margin:14px 0 12px;line-height:1.45;font-size:1.02rem}
+.mkall{margin-top:12px}.mkall>summary{cursor:pointer;color:var(--muted);font-weight:700;padding:6px 0}
 </style>
 </head>
 <body>
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=65"></script>
-<script src="explore.js?v=65"></script>
-<script src="firebase-config.js?v=65"></script>
-<script src="account.js?v=65"></script>
-<script src="app.js?v=65"></script>
+<script src="core.js?v=66"></script>
+<script src="explore.js?v=66"></script>
+<script src="firebase-config.js?v=66"></script>
+<script src="account.js?v=66"></script>
+<script src="app.js?v=66"></script>
 </body>
 </html>
