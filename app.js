@@ -375,9 +375,11 @@ function shell(inner, redraw) {
   document.body.classList.toggle('hasnav', !!nav);
   document.body.classList.toggle('focus', /class="band lesson[" ]/.test(inner) && !nav); // phone: lesson/puzzle gets the whole screen
   rerender = redraw || null;
-  window.scrollTo(0, 0);
-  fitBoard();
+  window.scrollTo(0, 0); document.body.scrollTop = 0;
+  fitBoard(); lbw();
 }
+function lbw() { const b = document.querySelector('.langbar'); if (b) document.documentElement.style.setProperty('--lbw', Math.ceil(b.getBoundingClientRect().width) + 'px'); }
+try { new ResizeObserver(lbw).observe(document.querySelector('.langbar')); } catch (e) {}
 // laptop/desktop: board fills the screen height like on Chess.com / Lichess (phones keep their own --bs sizing)
 // board tap = Next/◀▶ only on touch screens (phones, tablets); a mouse never moves the game by clicking the board
 const tapNav = () => !!(window.matchMedia && matchMedia('(pointer: coarse)').matches) && !matchMedia('(any-pointer: fine)').matches || (navigator.maxTouchPoints > 0 && window.innerWidth <= 700);
@@ -588,7 +590,7 @@ function home(note) {
   const dots = Array.from({ length: 7 }, (_, i) => i + 1).map(i => `<li class="${W.done[i] ? 'ok' : i === n ? 'now' : ''}"><span>${W.done[i] ? '✓' : i}</span></li>`).join('');
   const btn = fin ? L('▶ Ещё тренировка', '▶ More training') : started ? L('▶ Продолжить', '▶ Continue') : L('▶ Начать', '▶ Start');
   shell(`
-  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}${streakNow() ? ' · 🔥 ' + L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`) : ''}</small></span></div></header>
+  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div></header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
   ${tcLine() ? `<p class="band tcline">${esc(tcLine())}</p>` : ''}
   <section class="band main"><div class="card plan today">
@@ -601,6 +603,7 @@ function home(note) {
   </div></section>
   <section class="band"><details class="card moreall"${S.pending ? ' open' : ''}><summary>${L('Настройки', 'Settings')}</summary>
     <div class="row"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div>
+    ${window.RHA && window.RHA.canInstall && window.RHA.canInstall() && matchMedia('(max-width:900px)').matches ? `<div class="row"><button class="btn ghost" id="fsapp">📲 ${L('На весь экран, без панели браузера', 'Full screen, no browser bars')}</button></div>` : ''}
     <div class="row"><button class="btn ghost" id="older" ${nGames >= MAX_KEEP ? 'disabled' : ''}>${L(`+${MORE} старых партий`, `+${MORE} older games`)}</button></div>
     <p class="muted small">${nGames >= MAX_KEEP ? L(`Достигнут предел: ${MAX_KEEP} партий на этом устройстве.`, `Limit reached: ${MAX_KEEP} games on this device.`) + ' ' : ''}<label class="link" for="pgn2">${L('Добавить PGN', 'Add a PGN file')}</label> <input type="file" id="pgn2" accept=".pgn,text/plain" hidden></p>
   </details></section>
@@ -609,6 +612,7 @@ function home(note) {
 
   $('#go').onclick = () => (fin ? free(extraLesson)() : tdStart());
   $('#older').onclick = () => moreGames();
+  if ($('#fsapp')) $('#fsapp').onclick = () => window.RHA.install();
   $('#pgn2').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(morePGN); };
   navWire();
   $('#upd').onclick = () => begin(S.user, { update: true });
@@ -696,8 +700,9 @@ function mistakes() {
   const costCard = why ? `<section class="band"><div class="card cost">
     <p class="kicker">${L('Почему ты проигрываешь', 'Why you lose')}</p>
     <h2>${best ? L(`Больше всего партий стоит ошибка «${esc(best.t.title.toLowerCase())}»`, `The mistake that costs most games: "${esc(best.t.title.toLowerCase())}"`) : L('Где ты теряешь очки', 'Where you lose points')}</h2>
-    <p>${best ? L(`Она была в ${best.n} из ${why.lostAll} твоих проигранных партий. Пример из такой партии — ниже, в карточке №${T3.indexOf(best.t) + 1}.`, `It happened in ${best.n} of your ${why.lostAll} lost games. An example from one of them is in card #${T3.indexOf(best.t) + 1} below.`) : L(`В ${why.anyN} из ${why.lost} последних проигранных партий была одна из ошибок ниже.`, `${why.anyN} of your ${why.lost} latest lost games had one of the mistakes below.`)}</p>
-    <p class="muted small">${L(`Рейтинг в ${why.tcn} за последние ${why.n} ${C.plural(why.n, 'партию', 'партии', 'партий')}: ${why.from} → ${why.to}.`, `${why.tcn} rating over the last ${why.n} games: ${why.from} → ${why.to}.`)}</p>
+    <p>${best ? L(`Она была в ${best.n} из ${why.lostAll} твоих проигранных партий.`, `It happened in ${best.n} of your ${why.lostAll} lost games.`) : L(`В ${why.anyN} из ${why.lost} последних проигранных партий была одна из ошибок ниже.`, `${why.anyN} of your ${why.lost} latest lost games had one of the mistakes below.`)}</p>
+    <button class="btn big mkgo" data-i="${best ? T3.indexOf(best.t) : 0}">▶ ${L('Исправить её', 'Fix it')}</button>
+    <p class="muted small">${L(`Рейтинг в ${why.tcn} за последние ${why.n} ${C.plural(why.n, 'партию', 'партии', 'партий')}: ${why.from} → ${why.to}.`, `${why.tcn} rating over the last ${why.n} games: ${why.from} → ${why.to}.`)} ${T3.length > 1 ? L('Все ошибки — ниже ↓', 'All mistakes below ↓') : ''}</p>
   </div></section>` : '';
   shell(`
   <header class="top band"><div><h1 class="pgh">${L('Мои ошибки', 'My mistakes')}</h1><small class="muted">${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано · ${nAll} ${C.plural(nAll, 'ошибка', 'ошибки', 'ошибок')}`, `${dna.games} games analysed · ${nAll} mistakes`)}</small></div></header>
@@ -706,9 +711,9 @@ function mistakes() {
   ${T3.map((t, i) => { const ex = exOf(t), ln = why && why.per ? why.per[t.key] || 0 : 0; return `<section class="band"><div class="card mk">
     <p class="kicker">№${i + 1} · ${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}${ln ? ' · ' + L(`в ${ln} ${C.plural(ln, 'проигранной партии', 'проигранных партиях', 'проигранных партиях')}`, `in ${ln} lost game${ln > 1 ? 's' : ''}`) : ''} · <em class="tk ${t.tech ? 'tb' : 'tc'}">${t.tech ? L('зевок', 'blunder') : L('расчёт', 'calculation')}</em></p>
     <h2>${esc(t.title)}</h2>
+    <button class="btn big mkgo" data-i="${i}">▶ ${L('Исправить', 'Fix it')}</button>
     ${ex ? exampleBlock(ex) : ''}
     <p class="fixl"><b>${L('Как исправить', 'How to fix it')}:</b> ${esc(fixOf(t))}</p>
-    <button class="btn big mkgo" data-i="${i}">▶ ${L('Исправить', 'Fix it')}</button>
     <details class="mkall" data-i="${i}"><summary>${L(`Все позиции (${t.n})`, `All positions (${t.n})`)}</summary><div class="t3p top3"></div></details>
   </div></section>`; }).join('')}
   ${nAll ? `<section class="band"><div class="card diag">
@@ -772,10 +777,17 @@ function timeFact(dna) {
   return `<div class="fact"><b>${Math.round(it.rate * 100)}% / ${Math.round((dna.normal[1] / dna.normal[0]) * 100)}%</b><span>${L('ошибок в цейтноте / с нормальным временем', 'mistakes in time trouble / with normal time')}</span></div>`;
 }
 function exampleBlock(e) {
-  const hl = {}; if (e.played) { hl[e.played.slice(0, 2)] = 'from'; hl[e.played.slice(2, 4)] = 'bad'; }
-  return `<div class="ex">${boardHTML(e.fen, { small: true, flip: e.color === 'b', hl, arrows: C.story(e).arrows })}
-    <div><p class="exh">${L(`Пример: партия против ${esc(e.opponent)}, ${esc(fmtDate(e.date))}, ход ${e.moveNo}`, `Example: game vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))}, move ${e.moveNo}`)}</p>${storyHTML(e, { noBoard: true })}
-    ${safeUrl(e.url) ? `<a href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener">${L('Открыть партию на Chess.com', 'Open the game on Chess.com')}</a>` : ''}</div></div>`;
+  // v69: arrows only (no yellow squares), and each text line starts with the dot of its arrow colour, so the line IS the legend
+  const st = C.story(e), lines = [];
+  for (const l of st.lines) {
+    if (l.c === 'bad') lines.push(`<li class="bad"><b>${L('Твой ход', 'Your move')}:</b> ${esc(SN(e.playedSan || ''))}</li>`);
+    else if (l.c === 'opp') lines.push(`<li class="opp">${esc(l.t)}</li>`);
+    else if (l.c === 'best' && e.bestSan) lines.push(`<li class="best"><b>${L('Лучше', 'Better')}:</b> ${esc(SN(e.bestSan))}</li>`);
+  }
+  const url = safeUrl(e.url);
+  return `<div class="ex exs">${boardHTML(e.fen, { small: true, flip: e.color === 'b', hl: {}, arrows: st.arrows })}
+    <div><p class="exh">${L('Из партии', 'From your game')} ${url ? `<a href="${esc(url)}" target="_blank" rel="noopener">vs ${esc(e.opponent)}</a>` : 'vs ' + esc(e.opponent)}</p>
+    <ul class="exl">${lines.join('')}</ul></div></div>`;
 }
 
 function progressHTML(pv, dna) {
@@ -1520,7 +1532,7 @@ async function runPuzzle(P) {
     <h2>${P.title || `${P.flip ? L('Чёрные', 'Black') : L('Белые', 'White')}: ${P.steps > 1 ? L(`${P.steps} лучших хода подряд`, `best ${P.steps} moves in a row`) : L('найди лучший ход', 'find the best move')}`}</h2>
     ${P.sub ? `<p class="muted">${P.sub}</p>` : ''}
     <div class="play"><div class="pcol"><div class="bwrap">${P.noEngine ? EVBAR.replace('class="evbar"', 'class="evbar" style="visibility:hidden"') : EVBAR}<div id="bd"></div></div><div id="xp" class="xpwrap" hidden></div></div>
-      <div class="side"><div id="msg" class="msg" role="status" aria-live="polite">${L('Проверяю позицию…', 'Checking the position…')}</div>
+      <div class="side"><div id="msg" class="msg" role="status" aria-live="polite">${L('Твой ход: нажми или перетащи фигуру.', 'Your move: tap or drag a piece.')}</div>
         ${P.steps > 1 ? `<div class="stepbar" id="stepbar">${Array.from({ length: P.steps }, (_, i) => `<span class="${i === 0 ? 'cur' : ''}"></span>`).join('')}</div>` : ''}
         <div class="row"><button class="btn ghost" id="hint" disabled>${L('Подсказка', 'Hint')}</button><button class="btn ghost" id="show" disabled>${L('Показать ответ', 'Show answer')}</button></div>
         <div id="after"></div></div></div>
@@ -1551,29 +1563,41 @@ async function runPuzzle(P) {
   let engUp = false; // a wrong move is explained with the engine only once it is up; nobody waits for it to start
   if (!P.noEngine) getEngine().ready.then(() => { engUp = true; }, () => {}); // warm up in the background
 
-  async function startStep() {
-    st.busy = true; buttons(false); st.tries = 0; st.hintStage = 0; st.hintHl = null;
-    try {
-      const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
-      // the stored solution answers at once (this used to wait for the whole engine to download and start)
-      if (P.solution) { st.best = P.solution[st.step * 2]; }
-      else if (st.step > 0 && onPv) { st.best = st.pv[st.played.length]; }
-      else {
-        const up = P.noEngine ? false : await within(eng.ready.then(() => true, () => false), QUICK.ready, false);
-        const r = up ? await quickAnalyse(st.fen, { nodes: 200000, multipv: st.step === 0 ? 2 : 1, newgame: st.step === 0 }, st.step === 0 ? QUICK.step0 : QUICK.reply) : { lines: [] };
-        const L0 = r.lines[0];
-        if (st.step === 0) st.lines0 = r.lines;
-        st.best = (L0 && L0.pv[0]) || (st.step === 0 ? P.fallbackBest : null);
-        st.pv = L0 ? st.played.concat(L0.pv) : null;
-        st.bestWp = L0 ? wpOf(L0) : null;
-        if (st.step === 0 && L0) { st.bar0 = whiteScore(st.fen, L0); setBar(st.bar0, P.flip); }
-      }
-    } catch (err) { st.best = st.best || P.fallbackBest; }
+  // v69: the board is live at once. The engine looks for the best move in the background;
+  // only a move that is not the known best waits for it (and says so after a moment).
+  function startStep() {
+    st.busy = false; st.tries = 0; st.hintStage = 0; st.hintHl = null;
+    const myStep = st.step;
+    const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
+    if (P.solution) { st.best = P.solution[st.step * 2]; st.bestP = Promise.resolve(); }
+    else if (st.step > 0 && onPv) { st.best = st.pv[st.played.length]; st.bestP = Promise.resolve(); }
+    else {
+      st.best = st.step === 0 ? (P.fallbackBest || null) : null; // the stored best move answers at once
+      st.bestWp = null;
+      st.bestP = (async () => {
+        try {
+          const up = P.noEngine ? false : await within(eng.ready.then(() => true, () => false), QUICK.ready, false);
+          const r = up ? await quickAnalyse(st.fen, { nodes: 200000, multipv: st.step === 0 ? 2 : 1, newgame: st.step === 0 }, st.step === 0 ? QUICK.step0 : QUICK.reply) : { lines: [] };
+          if (!alive() || st.step !== myStep) return;
+          const L0 = r.lines[0];
+          if (st.step === 0) st.lines0 = r.lines;
+          if (L0 && L0.pv[0]) { st.best = L0.pv[0]; st.pv = st.played.concat(L0.pv); st.bestWp = wpOf(L0); }
+          if (st.step === 0 && L0) { st.bar0 = whiteScore(st.fen, L0); setBar(st.bar0, P.flip); }
+        } catch (err) {}
+      })();
+      st.bestP.then(() => { if (alive() && st.step === myStep && !st.busy && !st.done && !st.best) finish(); });
+    }
     if (!alive()) return;
-    if (!st.best) return finish();
-    st.busy = false; buttons(true); stepbar(); draw();
-    say(st.step === 0 ? L('Нажми или перетащи фигуру.', 'Tap or drag a piece.')
+    buttons(true); stepbar(); draw(st.hintHl);
+    say(st.step === 0 ? L('Твой ход: нажми или перетащи фигуру.', 'Your move: tap or drag a piece.')
       : L(`Соперник: <b>${esc(st.oppSan || '')}</b>. Твой ход ${st.step + 1}/${P.steps}.`, `Opponent: <b>${esc(st.oppSan || '')}</b>. Your move ${st.step + 1}/${P.steps}.`), st.step ? 'ok' : '');
+  }
+  // wait for the engine's answer to this step; the words appear only if it takes longer than a moment
+  async function waitBest(words) {
+    if (!st.bestP) return;
+    let said = false; const t = setTimeout(() => { if (alive()) { said = true; say(words); } }, 450);
+    try { await st.bestP; } catch (e) {}
+    clearTimeout(t); return said;
   }
   async function opponentReply() {
     let rep = null;
@@ -1647,15 +1671,20 @@ async function runPuzzle(P) {
   async function judge(uci, san, slid) {
     st.tries++;
     const same = (a, b) => a.slice(0, 4) === b.slice(0, 4) && (a[4] || '') === (b[4] || (a[4] ? 'q' : ''));
+    if (!st.best || (!same(uci, st.best) && !P.solution && st.bestWp == null)) {
+      st.busy = true; await waitBest(L('Проверяю ход…', 'Checking your move…')); st.busy = false;
+      if (!alive()) return;
+      if (!st.best) { say(L(`Ход <b>${esc(SN(san))}</b>.`, `Move <b>${esc(san)}</b>.`), 'ok'); return accept(uci, slid); } // no engine and nothing stored: the move stands
+    }
     let good = same(uci, st.best), refute = '', refPv = null, refMate = null, refS = null;
     if (!good) {
       const ch = new Chess(st.fen); ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' });
       if (ch.isCheckmate()) good = true;
       else if (!P.noEngine && engUp && (P.solution || st.bestWp != null)) {
-        st.busy = true; say(L('Проверяю ход…', 'Checking your move…'));
+        st.busy = true; const ckT = setTimeout(() => { if (alive()) say(L('Проверяю ход…', 'Checking your move…')); }, 450);
         try { const r = await quickAnalyse(ch.fen(), { nodes: 120000, multipv: 1 }, QUICK.check); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && wp >= st.bestWp - 4;
           if (!good && r.lines[0] && r.lines[0].pv[0]) { const rs = C.uciToSan(ch.fen(), r.lines[0].pv[0]); if (rs) refute = rs; refPv = r.lines[0].pv.slice(0, 12); refMate = r.lines[0].mate; refS = whiteScore(ch.fen(), r.lines[0]); } } catch (err) {}
-        st.busy = false;
+        clearTimeout(ckT); st.busy = false;
         if (!alive()) return;
       }
     }
@@ -1694,9 +1723,10 @@ async function runPuzzle(P) {
     };
     return { hl: null, text: L('Подсказка: ', 'Hint: ') + (T2[m] || T2.quiet) };
   }
-  function giveHint(pre) {
+  async function giveHint(pre) {
     pre = pre || '';
     if (st.done || st.busy) return;
+    if (!st.best) { st.busy = true; await waitBest(L('Ищу подсказку…', 'Finding a hint…')); st.busy = false; if (!alive() || !st.best) return; }
     st.hint = true;
     const from = st.best.slice(0, 2);
     if (!st.hintStage) { const it = ideaText(); st.hintHl = it.hl; say(pre + it.text, pre ? 'bad' : ''); st.hintStage = 1; }
@@ -1706,6 +1736,7 @@ async function runPuzzle(P) {
   }
   async function showStep() {
     if (st.done || st.busy) return;
+    if (!st.best) { st.busy = true; await waitBest(L('Ищу лучший ход…', 'Finding the best move…')); st.busy = false; if (!alive() || !st.best) return; }
     st.firstOk = false; st.shown = true;
     const san = C.uciToSan(st.fen, st.best);
     say(L(`Лучший ход: <b>${esc(san)}</b>.`, `Best move: <b>${esc(san)}</b>.`), 'mid');
