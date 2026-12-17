@@ -373,7 +373,20 @@ function shell(inner, redraw) {
   document.body.classList.toggle('focus', /class="band lesson[" ]/.test(inner) && !/topnav/.test(inner)); // phone: lesson/puzzle gets the whole screen
   rerender = redraw || null;
   window.scrollTo(0, 0);
+  fitBoard();
 }
+// laptop/desktop: board fills the screen height like on Chess.com / Lichess (phones keep their own --bs sizing)
+function fitBoard() {
+  const r = document.documentElement;
+  const pc = window.innerWidth > 900 && document.querySelector('.lesson > .play > .pcol');
+  if (!pc) { r.style.removeProperty('--dbs'); return; }
+  const sec = pc.parentElement.parentElement, cs = getComputedStyle(sec);
+  const w = sec.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 28 - 32 - 300;
+  const h = window.innerHeight - (pc.getBoundingClientRect().top + window.scrollY) - 20;
+  const s = Math.round(Math.max(320, Math.min(w, h, 1000))) + 'px';
+  if (r.style.getPropertyValue('--dbs') !== s) r.style.setProperty('--dbs', s);
+}
+window.addEventListener('resize', () => requestAnimationFrame(fitBoard));
 
 const QUOTE = () => `<blockquote class="quote"><p>${L('<span class="q1">Сильнее не от <s>новых дебютов</s>,</span><span class="q2">а от того, что реже зеваешь.</span>', '<span class="q1">Not by knowing <s>more openings</s>.</span><span class="q2">By blundering less.</span>')}</p><cite>— ${L('Тима', 'Tima')}</cite></blockquote>`;
 function startScreen(err) {
