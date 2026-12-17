@@ -14,7 +14,7 @@
 <meta property="og:type" content="website"><meta property="og:site_name" content="rapidhomies"><meta property="og:title" content="rapidhomies — шахматный тренер"><meta property="og:description" content="Шахматный тренер на твоих ошибках: задачи и уроки из твоих партий."><meta property="og:url" content="https://rapidhomies.vercel.app/"><meta property="og:image" content="https://rapidhomies.vercel.app/icons/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://rapidhomies.vercel.app/icons/og.png">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=62"><link rel="stylesheet" href="account.css?v=62">
+<link rel="stylesheet" href="explore.css?v=63"><link rel="stylesheet" href="account.css?v=63">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -79,6 +79,7 @@ input:focus{border-color:var(--g);outline:none}
 .sq.d{background:var(--ds)}
 .board.small .sq{cursor:default}
 .pc{position:absolute;inset:4%;background-size:contain;background-repeat:no-repeat;background-position:center;pointer-events:none;transition:transform .15s}
+.sq>.pc,.xp-promo .pc{width:auto;height:auto;margin:0;padding:0;border:0;border-radius:0;background-color:transparent;box-shadow:none}
 .sq.sel{background:#f5d76e}.sq.sel .pc{transform:scale(1.08)}
 .sq.last{box-shadow:inset 0 0 0 100vmax rgba(255,190,61,.38)}
 .sq.from{box-shadow:inset 0 0 0 100vmax rgba(47,143,107,.35)}
@@ -313,7 +314,7 @@ ol.seq{margin:0;padding-left:22px;display:grid;gap:6px}ol.seq li.opp{color:#b453
 .t3b:hover,.t3b.on{background:color-mix(in srgb,currentColor 11%,transparent)}.t3b:focus-visible{outline:3px solid var(--g)}
 .t3b small{margin-left:auto;padding-left:8px;flex:none;font-weight:400;opacity:.65;white-space:nowrap}
 .t3b .chev{flex:none;font-size:1.4rem;line-height:1;transition:transform .2s;opacity:.6}.t3b.on .chev{transform:rotate(90deg)}
-.week .why{margin:4px 0 12px;font-weight:600;line-height:1.4}.wk{list-style:none;margin:0;padding:0;display:grid;gap:6px}.wk li{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border-radius:14px}.wk li b{font-weight:600}.wk li.cur{background:color-mix(in srgb,currentColor 6%,transparent)}.wk li.cur b{font-weight:800}.wk li.done{opacity:.55}.wk li p{margin:6px 0 10px;line-height:1.4}.wn{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--line);font-size:.85rem;font-weight:700}.wk li.cur .wn{background:var(--g);color:var(--on-g);border-color:var(--g)}
+.week .why{margin:4px 0 12px;font-weight:600;line-height:1.4}.wkl{list-style:none;margin:0;padding:0;display:grid;gap:6px}.wkl li{display:flex;gap:12px;align-items:flex-start;padding:10px 12px;border-radius:14px}.wkl li b{font-weight:600}.wkl li.cur{background:color-mix(in srgb,currentColor 6%,transparent)}.wkl li.cur b{font-weight:800}.wkl li.done{opacity:.55}.wkl li p{margin:6px 0 10px;line-height:1.4}.wkn{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;border:1.5px solid var(--line);font-size:.85rem;font-weight:700}.wkl li.cur .wkn{background:var(--g);color:var(--on-g);border-color:var(--g)}
 .t3fix{padding:8px 4px 2px;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.t3fix p{margin:0;flex:1 1 240px;font-size:.95rem;line-height:1.4}.t3fix b{color:var(--g)}.t3fix .btn{flex:none}.dfix{margin:12px 0 0;font-size:.95rem;line-height:1.4}.dfix b{color:var(--g)}
 .t3p{padding:12px 4px 6px;display:grid;gap:10px;text-align:left}.t3p[hidden]{display:none}
 .t3grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
@@ -591,6 +592,9 @@ a,.link,.rh-link{color:var(--ink)}
 .lesson:has(> .play) .rulehero{margin-top:0}
 #app>.lesson:first-child:has(> .play)>.lesson-head{margin-top:52px}
 .lesson>.play>.pcol .xp{max-width:calc(var(--dbs,520px) - 67px)}
+/* v63: mistake screen — ◀ ▶ / «Дальше» pinned at the bottom of the right column, level with the board's bottom edge, so they never jump */
+#see.lesson>.play>.side{grid-row:2 / -1;align-self:stretch;display:flex;flex-direction:column}
+#see.lesson>.play>.side>.meta2{margin-top:auto;padding-top:12px}
 }
 
 </style>
@@ -599,10 +603,10 @@ a,.link,.rh-link{color:var(--ink)}
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=62"></script>
-<script src="explore.js?v=62"></script>
-<script src="firebase-config.js?v=62"></script>
-<script src="account.js?v=62"></script>
-<script src="app.js?v=62"></script>
+<script src="core.js?v=63"></script>
+<script src="explore.js?v=63"></script>
+<script src="firebase-config.js?v=63"></script>
+<script src="account.js?v=63"></script>
+<script src="app.js?v=63"></script>
 </body>
 </html>

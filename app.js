@@ -922,7 +922,7 @@ function weekHTML(T3) {
     <p class="kicker">${L('Твой план на неделю', 'Your plan for the week')} · ~10 ${L('мин в день', 'min a day')}</p>
     ${wl ? `<p class="why">${esc(wl)}</p>` : ''}
     ${cur < 0 ? `<h2>${L('Неделя пройдена ✓', 'Week done ✓')}</h2><button class="btn" id="wknew">${L('Новая неделя', 'New week')}</button>` : ''}
-    <ol class="wk">${days.map((x, i) => `<li class="${W.done[i + 1] ? 'done' : i === cur ? 'cur' : ''}"><span class="wn">${W.done[i + 1] ? '✓' : i + 1}</span><div><b>${L('День', 'Day')} ${i + 1}. ${esc(x.t)}</b>${i === cur ? `<p>${esc(x.h)}</p><button class="btn small" id="wkgo">▶ ${L('Начать', 'Start')}</button>` : ''}</div></li>`).join('')}</ol>
+    <ol class="wkl">${days.map((x, i) => `<li class="${W.done[i + 1] ? 'done' : i === cur ? 'cur' : ''}"><span class="wkn">${W.done[i + 1] ? '✓' : i + 1}</span><div><b>${L('День', 'Day')} ${i + 1}. ${esc(x.t)}</b>${i === cur ? `<p>${esc(x.h)}</p><button class="btn small" id="wkgo">▶ ${L('Начать', 'Start')}</button>` : ''}</div></li>`).join('')}</ol>
   </div></section>`;
 }
 function weekWire(T3) {
