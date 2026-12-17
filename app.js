@@ -369,8 +369,11 @@ const uciLine = (fen, sans) => { const c = new Chess(fen), out = []; for (const 
 function shell(inner, redraw) {
   xpClose();
   screenTok++; cardToken = null; // any engine search for the old screen is now stale
+  const nav = inner.match(/<nav class="sidenav"[\s\S]*?<\/nav>/);
+  if (nav) inner = inner.replace(nav[0], '') + nav[0]; // the menu goes last, so the page's own header stays first
   app.innerHTML = inner;
-  document.body.classList.toggle('focus', /class="band lesson[" ]/.test(inner) && !/topnav/.test(inner)); // phone: lesson/puzzle gets the whole screen
+  document.body.classList.toggle('hasnav', !!nav);
+  document.body.classList.toggle('focus', /class="band lesson[" ]/.test(inner) && !nav); // phone: lesson/puzzle gets the whole screen
   rerender = redraw || null;
   window.scrollTo(0, 0);
   fitBoard();
@@ -571,113 +574,190 @@ function tcLine() {
 }
 function home(note) {
   if (!note && STFULL) note = L('Память браузера заполнена: часть старых партий не сохранилась. Освободи место или удали другого игрока.', 'Browser storage is full: some older games were not saved. Free up space or remove another player.');
-  if (!note && S.pending) note = L('Разбор прервался. Нажми «Обновить партии» в «Ещё».', 'Analysis was interrupted. Press Refresh games under More.');
+  if (!note && S.pending) note = L('Разбор прервался. Нажми «Обновить партии» в «Настройки».', 'Analysis was interrupted. Press Refresh games under Settings.');
+  LASTTAB = 'home';
   refreshSummaries();
   const sums = summaries();
   if (sums.length) setTimeout(() => getEngine(), 1500); // the next screen is training: have the engine up by then
   const dna = C.buildDNA(sums);
-  const top = dna.ranked[0];
-  const evs = allEvents();
-  const pv = progressView(sums);
-  const T3 = topThree();
-  const doneToday = S.day && S.day.date === today() && S.day.finished;
-  const ph = dna.phases;
-  const phaseRate = p => ph[p][1] ? Math.round(ph[p][0] / ph[p][1]) : null;
-  const phaseLine = ['op', 'mid', 'end'].filter(p => ph[p][0] >= 30).map(p => {
-    const r = phaseRate(p); const nm = { op: L('в дебюте', 'in the opening'), mid: L('в середине партии', 'in the middlegame'), end: L('в эндшпиле', 'in the endgame') }[p];
-    return r && r <= 150 ? L(`${nm} — 1 на ${r} ${C.plural(r, 'ход', 'хода', 'ходов')}`, `${nm} 1 per ${r} moves`) : L(`${nm} — почти нет`, `${nm} almost none`);
-  });
-  const cw = dna.byColor.w, cb = dna.byColor.b;
-  const pc = x => Math.round((x[1] / x[0]) * 100);
   const nGames = Object.keys(S.games).length;
-  const allPos = lessonEvents(true);
-  const minePos = T3.length ? allPos.filter(e => T3.some(x => x.pred(e))) : allPos;
-  const usePos = minePos.length >= 4 ? minePos : allPos;
-  const pool = usePos.length, unseen = usePos.filter(e => newPos(e.id) || duePos(e.id)).length;
-  const steps = planSteps(), next = steps.find(s => !s.done);
-  const nAll = allPos.length, nTech = allPos.filter(tech).length;
-  for (const t of T3) { const l = allPos.filter(t.pred); t.tech = l.filter(tech).length * 2 >= l.length; }
-
-  const inSet = new Set([...((S.day && S.day.ids) || []), ...((S.extra && S.extra.ids) || [])]);
-  const exampleOf = cat => evs.filter(e => (e.labels.includes(cat) || e.cat === cat) && !inSet.has(e.id)).sort((a, b) => byStrong(a, b) || b.drop - a.drop)[0];
-
-  const weakCard = (it, i) => {
-    const c = C.CATS[it.cat]; const e = it.cat === 'convert' || it.cat === 'time' ? null : exampleOf(it.cat);
-    return `<details class="weak"><summary><span class="num">${i + 2}</span><span><b>${esc(c.title)}</b><small>${evidence(it, dna)}</small></span></summary>
-      <p>${esc(c.what)}</p>${e ? exampleBlock(e) : ''}<p class="rule">${esc(c.rule)}</p></details>`;
-  };
-  const few = dna.items.filter(i => !i.enough && i.cat !== 'time' && i.k > 0).map(i => C.CATS[i.cat].short.toLowerCase());
-
+  const T3 = topThree();
+  const { W, n, fin, td } = tdNow();
+  const parts = tdParts(n, T3), nx = parts.find(p => !td.done[p.k]);
+  const started = parts.some(p => td.done[p.k]);
+  const dots = Array.from({ length: 7 }, (_, i) => i + 1).map(i => `<li class="${W.done[i] ? 'ok' : i === n ? 'now' : ''}"><span>${W.done[i] ? '✓' : i}</span></li>`).join('');
+  const btn = fin ? L('▶ Ещё тренировка', '▶ More training') : started ? L('▶ Продолжить', '▶ Continue') : L('▶ Начать', '▶ Start');
   shell(`
-  <header class="top band"><p class="brand mini"><i></i>rapidhomies</p><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}</small></span></div><button class="btn ghost small" id="opn2">♟ ${L('Дебюты', 'Openings')}</button>
-</header>
+  <header class="top band"><div class="who"><span class="av">${esc(S.user[0] || '?').toUpperCase()}</span><span><b>${esc(S.user)}</b><small>${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано`, `${dna.games} ${dna.games === 1 ? 'game' : 'games'} analysed`)}${streakNow() ? ' · 🔥 ' + L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`) : ''}</small></span></div></header>
   ${note ? `<p class="band note" role="status">${esc(note)}</p>` : ''}
   ${tcLine() ? `<p class="band tcline">${esc(tcLine())}</p>` : ''}
-  <section class="band main">
-    <div class="card plan">
-      <p class="kicker">${L('План на сегодня', "Today's plan")} · ~${steps.reduce((a, s) => a + s.min, 0)} ${L('мин', 'min')}</p>
-      ${next ? '' : `<h2>${L('План на сегодня выполнен ✓', "Today's plan is done ✓")}</h2>`}
-      <ol class="plansteps">${steps.map((s, i) => `<li><button class="pst${s.done ? ' done' : s === next ? ' cur' : ''}" data-k="${s.k}"><span class="pn">${s.done ? '✓' : i + 1}</span><span class="pt"><b>${esc(s.t)}</b><small>${esc(s.d)} · ${s.min} ${L('мин', 'min')}</small></span><span class="chev" aria-hidden="true">›</span></button></li>`).join('')}</ol>
-      <button class="btn big" id="go">${next ? `▶ ${L('Начать', 'Start')}: ${esc(next.t.toLowerCase())}` : L('▶ Ещё тренировка из моих партий', '▶ More training from my games')}</button>
-    </div>
-  </section>
-  ${nAll ? `<section class="band"><div class="card diag">
-    <p class="kicker">${L('Диагноз', 'Diagnosis')}</p>
-    <h2>${L(`${nAll} ${C.plural(nAll, 'ошибка', 'ошибки', 'ошибок')} в твоих партиях`, `${nAll} mistakes in your games`)}</h2>
-    <div class="dbar"><div class="drow"><span>${L('Зевки', 'Blunders')}<small>${L('видно за один ход', 'visible in one move')}</small></span><b>${nTech}</b><i style="--w:${Math.round(nTech / nAll * 100)}%"></i></div>
-      <div class="drow calc"><span>${L('Ошибки расчёта', 'Calculation mistakes')}<small>${L('нужно было считать', 'needed calculation')}</small></span><b>${nAll - nTech}</b><i style="--w:${Math.round((nAll - nTech) / nAll * 100)}%"></i></div></div>
-    <p class="dfix"><b>${L('Как исправить', 'How to fix it')}:</b> ${L('зевки — 3 секунды проверки перед каждым ходом (шаг «Проверка перед ходом»). Ошибки расчёта — досчитывай до конца: что он ответит на мой ход (шаг «Урок»).', 'blunders: a 3-second check before every move (the "Blunder check" step). Calculation mistakes: calculate to the end, what will they reply to my move (the "Lesson" step).')}</p>
-  </div></section>` : ''}
-  ${nAll ? weekHTML(T3) : ''}
-  ${T3.length ? `<section class="band"><div class="card focus">
-    <p class="kicker">${L('Над чем работаем', 'What we work on')}</p>
-    <h2>${T3.length === 1 ? L('Твоя главная ошибка', 'Your main mistake') : L(`${T3.length} ошибки, которые ты повторяешь`, `${T3.length} mistakes you keep repeating`)}</h2>
-    <ol class="top3">${T3.map((t, i) => `<li><button class="t3b" data-i="${i}" aria-expanded="false"><span class="t3t">${esc(t.title)}<em class="tk ${t.tech ? 'tb' : 'tc'}">${t.tech ? L('зевок', 'blunder') : L('расчёт', 'calculation')}</em></span><small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small><span class="chev" aria-hidden="true">›</span></button><div class="t3fix"><p><b>${L('Как исправить', 'How to fix it')}:</b> ${esc(fixOf(t))}</p><button class="btn small t3tr" data-i="${i}">▶ ${L('Тренировать', 'Train it')}</button></div><div class="t3p" hidden></div></li>`).join('')}</ol>
-  </div></section>` : ''}
-  <section class="band"><details class="card moreall"${S.pending ? ' open' : ''}><summary>${L('Ещё', 'More')}</summary>
+  <section class="band main"><div class="card plan today">
+    <p class="kicker">${L('Тренировка дня', "Today's training")} · ${L(`День ${n} из 7`, `Day ${n} of 7`)}</p>
+    <h2>${fin ? L('Тренировка дня пройдена ✓', "Today's training is done ✓") : L('~10 минут на твои ошибки', '~10 minutes on your mistakes')}</h2>
+    <ol class="tdp">${parts.map((p, i) => `<li class="${td.done[p.k] ? 'ok' : p === nx ? 'cur' : ''}"><span class="pn">${td.done[p.k] ? '✓' : i + 1}</span><span class="pt"><b>${esc(p.t)}</b><small>${esc(p.d)}</small></span></li>`).join('')}</ol>
+    <button class="btn big" id="go">${btn}</button>
+    <ol class="wkdots" aria-label="${L('Неделя', 'Week')}">${dots}</ol>
+    <p class="muted small wkt">${fin ? (n < 7 ? L(`Завтра — день ${n + 1}.`, `Tomorrow: day ${n + 1}.`) : L('Неделя пройдена ✓ Завтра начнётся новая. Сыграй 3 партии и обнови их в «Настройки».', 'Week done ✓ A new one starts tomorrow. Play 3 games and refresh them under Settings.')) : L('7 дней подряд по ~10 минут. Пропустил день — продолжишь с того же.', '7 days of ~10 minutes. Missed a day? You continue where you stopped.')}</p>
+  </div></section>
+  <section class="band"><details class="card moreall"${S.pending ? ' open' : ''}><summary>${L('Настройки', 'Settings')}</summary>
     <div class="row"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div>
-    ${pool && unseen ? `<div class="row"><button class="btn ghost" id="more">${L('Тренировать мои ошибки', 'Train my mistakes')}</button></div>
-` : ''}
-    <div class="daily">
-      <div class="dhead"><h3 class="h">${L('Задачи из базы на твои темы', 'Puzzles from the database on your themes')}</h3>${streakNow() ? `<span class="streak">${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</span>` : ''}</div>
-      <p class="muted small">${esc(dailyThemes().map(x => (THEME_NAME()[x.theme] || x.theme) + (x.n ? ` (${x.n})` : '')).join(' · '))}</p>
-      <div class="pzbar"><label for="pzr" class="muted small">${L('Рейтинг задач', 'Puzzle rating')}</label><select id="pzr">${['auto', 1200, 1400, 1600, 1800, 2000, 2200, 2400].map(v => `<option value="${v}" ${String(S.pzRating || 'auto') === String(v) ? 'selected' : ''}>${v === 'auto' ? L(`авто (~${pzTarget()})`, `auto (~${pzTarget()})`) : v}</option>`).join('')}</select></div>
-      <div class="row"><button class="btn ghost" id="daily">${S.daily && S.daily.date === today() && S.daily.finished ? L('Ещё 5 задач', '5 more puzzles') : L('Решить 5 задач', 'Solve 5 puzzles')}</button></div>
-    </div>
-    <div class="row"><button class="btn ghost" id="older" ${nGames >= MAX_KEEP ? 'disabled' : ''}>${L(`+${MORE} старых партий`, `+${MORE} older games`)}</button><button class="btn ghost" id="opn">${L('Дебюты', 'Openings')}</button></div>
+    <div class="row"><button class="btn ghost" id="older" ${nGames >= MAX_KEEP ? 'disabled' : ''}>${L(`+${MORE} старых партий`, `+${MORE} older games`)}</button></div>
     <p class="muted small">${nGames >= MAX_KEEP ? L(`Достигнут предел: ${MAX_KEEP} партий на этом устройстве.`, `Limit reached: ${MAX_KEEP} games on this device.`) + ' ' : ''}<label class="link" for="pgn2">${L('Добавить PGN', 'Add a PGN file')}</label> <input type="file" id="pgn2" accept=".pgn,text/plain" hidden></p>
-    <h3 class="h">${L('Твоя шахматная ДНК', 'Your chess DNA')}</h3>
+  </details></section>
+  <footer class="band foot"><details><summary>${L('Источники и данные', 'Credits and data')}</summary><p>${L('Оценки позиций', 'Position evaluations')}: <a href="https://stockfishchess.org" target="_blank" rel="noopener">Stockfish 18</a> (GPLv3), ${L('прямо в твоём браузере. Исходный код движка', 'right in your browser. Engine source code')}: <a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noopener">stockfish.js</a>. ${L('Фигуры', 'Pieces')}: Colin M.L. Burnett, CC BY-SA 3.0. ${L('Партии: публичный API Chess.com. Новые задачи: открытая база lichess.org (CC0). Дебюты: lichess-org/chess-openings (CC0). Данные хранятся только на этом устройстве.', 'Games: the public Chess.com API. New puzzles: the open lichess.org database (CC0). Openings: lichess-org/chess-openings (CC0). Your data stays on this device only.')} <button class="link" id="wipe">${L('Удалить мои данные', 'Delete my data')}</button></p></details></footer>
+  ${navHTML('home')}`, () => home(note));
+
+  $('#go').onclick = () => (fin ? free(extraLesson)() : tdStart());
+  $('#older').onclick = () => moreGames();
+  $('#pgn2').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(morePGN); };
+  navWire();
+  $('#upd').onclick = () => begin(S.user, { update: true });
+  $('#sw').onclick = () => { LS.set('coach:last', ''); startScreen(); };
+  $('#wipe').onclick = () => { if ($('#wipe').dataset.sure) { try { localStorage.removeItem(key(S.user)); localStorage.removeItem('coach:last'); } catch (e) {} S = null; startScreen(); } else { $('#wipe').dataset.sure = 1; $('#wipe').textContent = L('Точно удалить? Нажми ещё раз', 'Really delete? Click again'); } };
+}
+
+// ---------------- training of the day: 7 days, each = mistakes from your games + puzzles + an opening review ----------------
+// The day number moves on only when the day's mistakes and puzzles are both done; a missed calendar day changes nothing.
+function weekNow() {
+  let W = S.week; if (!W || !W.done || W.v !== 2) W = S.week = { v: 2, start: today(), done: {} };
+  const vals = Object.values(W.done);
+  if (vals.length >= 7 && !vals.includes(today())) { W = S.week = { v: 2, start: today(), done: {} }; save(); }
+  return W;
+}
+function tdNow() {
+  const W = weekNow(), t = today();
+  const dn = Object.entries(W.done).find(([, v]) => v === t);
+  const n = dn ? +dn[0] : ([1, 2, 3, 4, 5, 6, 7].find(i => !W.done[i]) || 7);
+  if (!S.td || S.td.date !== t || S.td.n !== n) S.td = { date: t, n, done: dn ? { a: true, b: true } : {} };
+  return { W, n, fin: !!dn, td: S.td };
+}
+const trainPat = x => { const list = lessonEvents(true).filter(x.pred).sort((a, b) => byStrong(a, b) || b.date - a.date); return () => (availPos(list) ? trainList(list, x.title) : extraLesson()); };
+function tdParts(n, T3) {
+  const s = [0, 1, 2, 'bc', 0, 1, 2][(n - 1) % 7];
+  let a = null;
+  if (s === 'bc' && bcPool().length >= 3 && availPos(bcPool())) a = { k: 'a', kind: 'bc', t: L('Проверка перед ходом', 'Blunder check'), d: L('5 позиций из твоих партий: заметь зевок до хода', '5 positions from your games: spot the blunder before you move'), go: blunderCheck };
+  if (!a) {
+    const x = T3.length ? T3[(s === 'bc' ? 0 : s) % T3.length] : null;
+    a = x ? { k: 'a', kind: 'mist', t: x.title, d: L('6 позиций из твоих партий', '6 positions from your games'), go: trainPat(x) }
+      : { k: 'a', kind: 'mist', t: L('Ошибки из твоих партий', 'Mistakes from your games'), d: L('6 позиций', '6 positions'), go: lesson };
+  }
+  const out = [a, { k: 'b', kind: 'pz', t: L('5 задач на твои темы', '5 puzzles on your themes'), d: L('новые позиции из базы lichess', 'new positions from the lichess database'), go: () => dailyPuzzles(false) }];
+  const due = opDue();
+  if (due) out.push({ k: 'c', kind: 'op', t: L('Повтор дебюта', 'Opening review'), d: L(`${due} ${C.plural(due, 'ход', 'хода', 'ходов')} пора повторить`, `${due} move${due > 1 ? 's' : ''} due`), go: dueCourse });
+  return out;
+}
+function tdStart() {
+  const { n, td } = tdNow();
+  if (!availPos(lessonEvents(true))) td.done.a = true; // nothing new or due from your games: the day is puzzles
+  const p = tdParts(n, topThree()).find(x => !td.done[x.k]);
+  if (!p) return free(extraLesson)();
+  td.cur = p.k; td.kind = p.kind; td.mark = false; save();
+  p.go();
+}
+// a session started from the menu (not from today's training) never ticks the day
+const free = fn => (...a) => { if (S.td) S.td.cur = null; return fn(...a); };
+function tdMark(day) {
+  const td = S.td; if (!td || td.date !== today() || !td.cur) return;
+  const kind = day.isDaily ? 'pz' : day.isBC ? 'bc' : 'mist';
+  if (kind !== td.kind) return;
+  td.done[td.cur] = true; td.cur = null; td.mark = true;
+  if (td.done.a && td.done.b) { const W = weekNow(); if (!W.done[td.n]) W.done[td.n] = today(); }
+}
+function opDue() {
+  try { const R = rep0(); if (!Object.keys(R.courses).length) return 0; const now = Date.now(); return Object.values(R.cards).filter(c => c && c.due <= now).length; } catch (e) { return 0; }
+}
+async function dueCourse() {
+  if (S.td) { S.td.done.c = true; S.td.cur = null; save(); }
+  if (!(await openingsLoad())) return;
+  const R = rep0(); let best = null;
+  for (const ck of Object.keys(R.courses)) { const K = courseOf(ck); if (!K) continue; const due = K.lines.reduce((a, l) => a + lineState(K.c.color, l.moves).due, 0); if (due && (!best || due > best.due)) best = { ck, due }; }
+  if (!best) return toTab('open');
+  LASTTAB = 'open';
+  if (NAV.d === 0) { NAV.d = 1; NAV.fns[1] = TABFN.open; NAV.fns.length = 2; try { history.pushState({ rh: 1 }, ''); } catch (e) {} } // Back from the course: openings, then Home
+  go(() => repHome(best.ck));
+}
+
+// ---------------- «Мои ошибки»: like Chess.com Insights, but each mistake comes with a position from your game and a fix ----------------
+function mistakes() {
+  LASTTAB = 'mist';
+  refreshSummaries();
+  const sums = summaries(), dna = C.buildDNA(sums), T3 = topThree();
+  const all = lessonEvents(true), nAll = all.length, nTech = all.filter(tech).length;
+  for (const t of T3) { const l = all.filter(t.pred); t.tech = l.filter(tech).length * 2 >= l.length; }
+  const why = nAll ? eloWhy(T3) : null;
+  const lostIds = why ? why.ids : new Set();
+  const exOf = t => { const l = all.filter(t.pred).sort((a, b) => (lostIds.has(b.gameId) - lostIds.has(a.gameId)) || byStrong(a, b) || b.drop - a.drop); return l[0]; };
+  const ph = dna.phases, cw = dna.byColor.w, cb = dna.byColor.b, pc = x => Math.round((x[1] / x[0]) * 100);
+  const phaseLine = ['op', 'mid', 'end'].filter(p => ph[p][0] >= 30).map(p => {
+    const r = ph[p][1] ? Math.round(ph[p][0] / ph[p][1]) : null; const nm = { op: L('в дебюте', 'in the opening'), mid: L('в середине партии', 'in the middlegame'), end: L('в эндшпиле', 'in the endgame') }[p];
+    return r && r <= 150 ? L(`${nm} — 1 на ${r} ${C.plural(r, 'ход', 'хода', 'ходов')}`, `${nm} 1 per ${r} moves`) : L(`${nm} — почти нет`, `${nm} almost none`);
+  });
+  const best = why && why.best && why.best.n >= 2 ? why.best : null;
+  const costCard = why ? `<section class="band"><div class="card cost">
+    <p class="kicker">${L('Почему ты проигрываешь', 'Why you lose')}</p>
+    <h2>${best ? L(`Больше всего партий стоит ошибка «${esc(best.t.title.toLowerCase())}»`, `The mistake that costs most games: "${esc(best.t.title.toLowerCase())}"`) : L('Где ты теряешь очки', 'Where you lose points')}</h2>
+    <p>${best ? L(`Она была в ${best.n} из ${why.lost} твоих последних проигранных партий. Пример ниже, в карточке №${T3.indexOf(best.t) + 1}.`, `It happened in ${best.n} of your ${why.lost} latest lost games. See the example in card #${T3.indexOf(best.t) + 1} below.`) : L(`В ${why.anyN} из ${why.lost} последних проигранных партий была одна из ошибок ниже.`, `${why.anyN} of your ${why.lost} latest lost games had one of the mistakes below.`)}</p>
+    <p class="muted small">${L(`Рейтинг в ${why.tcn} за последние ${why.n} ${C.plural(why.n, 'партию', 'партии', 'партий')}: ${why.from} → ${why.to}.`, `${why.tcn} rating over the last ${why.n} games: ${why.from} → ${why.to}.`)}</p>
+  </div></section>` : '';
+  shell(`
+  <header class="top band"><div><h1 class="pgh">${L('Мои ошибки', 'My mistakes')}</h1><small class="muted">${L(`${dna.games} ${C.plural(dna.games, 'партия', 'партии', 'партий')} разобрано · ${nAll} ${C.plural(nAll, 'ошибка', 'ошибки', 'ошибок')}`, `${dna.games} games analysed · ${nAll} mistakes`)}</small></div></header>
+  ${nAll ? '' : `<section class="band"><div class="card"><p>${L('Пока ошибок нет: разбери больше партий в «Настройки» на главной.', 'No mistakes yet: analyse more games under Settings on Home.')}</p></div></section>`}
+  ${costCard}
+  ${T3.map((t, i) => { const ex = exOf(t), ln = why && why.per ? why.per[t.key] || 0 : 0; return `<section class="band"><div class="card mk">
+    <p class="kicker">№${i + 1} · ${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}${ln ? ' · ' + L(`в ${ln} ${C.plural(ln, 'проигранной партии', 'проигранных партиях', 'проигранных партиях')}`, `in ${ln} lost game${ln > 1 ? 's' : ''}`) : ''} · <em class="tk ${t.tech ? 'tb' : 'tc'}">${t.tech ? L('зевок', 'blunder') : L('расчёт', 'calculation')}</em></p>
+    <h2>${esc(t.title)}</h2>
+    ${ex ? exampleBlock(ex) : ''}
+    <p class="fixl"><b>${L('Как исправить', 'How to fix it')}:</b> ${esc(fixOf(t))}</p>
+    <button class="btn big mkgo" data-i="${i}">▶ ${L('Исправить', 'Fix it')}</button>
+    <details class="mkall" data-i="${i}"><summary>${L(`Все позиции (${t.n})`, `All positions (${t.n})`)}</summary><div class="t3p top3"></div></details>
+  </div></section>`; }).join('')}
+  ${nAll ? `<section class="band"><div class="card diag">
+    <p class="kicker">${L('Два вида ошибок', 'Two kinds of mistakes')}</p>
+    <div class="dbar"><div class="drow"><span>${L('Зевки', 'Blunders')}<small>${L('видно за один ход', 'visible in one move')}</small></span><b>${nTech}</b><i style="--w:${Math.round(nTech / nAll * 100)}%"></i></div>
+      <div class="drow calc"><span>${L('Ошибки расчёта', 'Calculation mistakes')}<small>${L('нужно было считать на 2–3 хода', 'needed 2–3 moves of calculation')}</small></span><b>${nAll - nTech}</b><i style="--w:${Math.round((nAll - nTech) / nAll * 100)}%"></i></div></div>
+    <p class="dfix">${L('Зевки уходят от привычки: перед каждым ходом 3 секунды смотришь, может ли соперник что-то съесть или поставить шах. Ошибки расчёта уходят, когда досчитываешь: что он ответит на мой ход и что будет дальше.', 'Blunders go away with a habit: before every move, 3 seconds to see if the opponent can take something or give check. Calculation mistakes go away when you calculate to the end: what will they reply, and what then.')}</p>
+  </div></section>` : ''}
+  ${nAll ? `<section class="band"><details class="card moreall"><summary>${L('Подробнее: шахматная ДНК и прогресс', 'More: chess DNA and progress')}</summary>
     <div class="facts">
       <div class="fact"><b>${dna.record.w} · ${dna.record.d} · ${dna.record.l}</b><span>${L('победы · ничьи · поражения', 'wins · draws · losses')}</span></div>
       ${cw[0] >= 5 && cb[0] >= 5 ? `<div class="fact"><b>${pc(cw)}% / ${pc(cb)}%</b><span>${L('очков белыми / чёрными', 'score with white / black')}</span></div>` : ''}
       ${dna.normal[0] >= 50 && sums.some(s => s.opp.time) ? timeFact(dna) : ''}
     </div>
     ${phaseLine.length ? `<p>${L('Серьёзные ошибки', 'Serious mistakes')}: ${phaseLine.join(' · ')}</p>` : ''}
-    ${few.length ? `<p class="muted small">${L('Единичные случаи', 'One-offs')}: ${esc(few.join(', '))}.</p>` : ''}
-    <h3 class="h">${L('Прогресс', 'Progress')}</h3>${progressHTML(pv, dna)}
-  </details></section>
-  <footer class="band foot"><details><summary>${L('Источники и данные', 'Credits and data')}</summary><p>${L('Оценки позиций', 'Position evaluations')}: <a href="https://stockfishchess.org" target="_blank" rel="noopener">Stockfish 18</a> (GPLv3), ${L('прямо в твоём браузере. Исходный код движка', 'right in your browser. Engine source code')}: <a href="https://github.com/nmrugg/stockfish.js" target="_blank" rel="noopener">stockfish.js</a>. ${L('Фигуры', 'Pieces')}: Colin M.L. Burnett, CC BY-SA 3.0. ${L('Партии: публичный API Chess.com. Новые задачи: открытая база lichess.org (CC0). Дебюты: lichess-org/chess-openings (CC0). Данные хранятся только на этом устройстве.', 'Games: the public Chess.com API. New puzzles: the open lichess.org database (CC0). Openings: lichess-org/chess-openings (CC0). Your data stays on this device only.')} <button class="link" id="wipe">${L('Удалить мои данные', 'Delete my data')}</button></p></details></footer>`, () => home(note));
-
-  $('#go').onclick = () => (next ? next.go() : extraLesson());
-  if (nAll) weekWire(T3);
-  document.querySelectorAll('.pst').forEach(b => b.onclick = () => { const st = steps.find(x => x.k === b.dataset.k); if (st) st.go(); });
-  document.querySelectorAll('.t3b').forEach(b => b.onclick = () => {
-    const t = T3[+b.dataset.i], pan = b.nextElementSibling, open = pan.hidden;
-    pan.hidden = !open; b.setAttribute('aria-expanded', open); b.classList.toggle('on', open);
-    if (open && !pan.dataset.done) { pan.dataset.done = 1; t3Panel(t, pan); }
-  });
-  document.querySelectorAll('.t3tr').forEach(b => b.onclick = () => { const t = T3[+b.dataset.i]; trainList(lessonEvents(true).filter(t.pred).sort((a, c) => byStrong(a, c) || c.date - a.date), t.title); });
-  if ($('#more')) $('#more').onclick = () => extraLesson();
-  $('#pzr').onchange = ev => { S.pzRating = ev.target.value; if (S.daily) S.daily.finished = true; save(); };
-  $('#daily').onclick = () => dailyPuzzles(!!(S.daily && S.daily.date === today() && S.daily.finished));
-  $('#older').onclick = () => moreGames();
-  $('#opn').onclick = () => go(openings);
-  $('#opn2').onclick = () => go(openings);
-  $('#pgn2').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(morePGN); };
+    <h3 class="h">${L('Прогресс', 'Progress')}</h3>${progressHTML(progressView(sums), dna)}
+  </details></section>` : ''}
+  ${navHTML('mist')}`, () => mistakes());
   navWire();
-  $('#upd').onclick = () => begin(S.user, { update: true });
-  $('#sw').onclick = () => { LS.set('coach:last', ''); startScreen(); };
-  $('#wipe').onclick = () => { if ($('#wipe').dataset.sure) { try { localStorage.removeItem(key(S.user)); localStorage.removeItem('coach:last'); } catch (e) {} S = null; startScreen(); } else { $('#wipe').dataset.sure = 1; $('#wipe').textContent = L('Точно удалить? Нажми ещё раз', 'Really delete? Click again'); } };
+  document.querySelectorAll('.mkgo').forEach(b => b.onclick = () => free(trainPat(T3[+b.dataset.i]))());
+  document.querySelectorAll('.mkall').forEach(d => d.ontoggle = () => { const pan = d.querySelector('.t3p'); if (d.open && !pan.dataset.done) { pan.dataset.done = 1; t3Panel(T3[+d.dataset.i], pan); } });
+}
+
+// ---------------- «Задачи»: puzzles from the database and positions from your games ----------------
+function puzzles() {
+  LASTTAB = 'pz';
+  const unseen = unseenCount(), bcp = bcPool();
+  const dDone = S.daily && S.daily.date === today() && S.daily.finished;
+  shell(`
+  <header class="top band"><div><h1 class="pgh">${L('Задачи', 'Puzzles')}</h1>${streakNow() ? `<small class="muted">🔥 ${L(`${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')} подряд`, `${streakNow()}-day streak`)}</small>` : ''}</div></header>
+  <section class="band"><div class="card focus">
+    <p class="kicker">${L('Задачи на твои темы', 'Puzzles on your themes')}</p>
+    <h2>${L('Новые позиции из базы lichess', 'New positions from the lichess database')}</h2>
+    <p class="muted small">${esc(dailyThemes().map(x => (THEME_NAME()[x.theme] || x.theme) + (x.n ? ` (${x.n})` : '')).join(' · '))}</p>
+    <div class="pzbar"><label for="pzr" class="muted small">${L('Рейтинг задач', 'Puzzle rating')}</label><select id="pzr">${['auto', 1200, 1400, 1600, 1800, 2000, 2200, 2400].map(v => `<option value="${v}" ${String(S.pzRating || 'auto') === String(v) ? 'selected' : ''}>${v === 'auto' ? L(`авто (~${pzTarget()})`, `auto (~${pzTarget()})`) : v}</option>`).join('')}</select></div>
+    <button class="btn big" id="daily">▶ ${dDone ? L('Ещё 5 задач', '5 more puzzles') : L('Решить 5 задач', 'Solve 5 puzzles')}</button>
+  </div></section>
+  <section class="band"><div class="card">
+    <p class="kicker">${L('Из твоих партий', 'From your games')}</p>
+    <h2>${L('Позиции, где ты ошибся', 'Positions where you went wrong')}</h2>
+    <p class="muted small">${unseen ? L(`Новых и на повтор: ${unseen}`, `New and due: ${unseen}`) : L('Новых позиций нет: сыграй партии и обнови их на главной.', 'No new positions: play games and refresh them on Home.')}</p>
+    <div class="row"><button class="btn" id="more" ${unseen ? '' : 'disabled'}>▶ ${L('6 позиций', '6 positions')}</button>${bcp.length >= 3 ? `<button class="btn ghost" id="bc">${L('Проверка перед ходом', 'Blunder check')}</button>` : ''}</div>
+  </div></section>
+  ${navHTML('pz')}`, () => puzzles());
+  navWire();
+  $('#pzr').onchange = ev => { S.pzRating = ev.target.value; if (S.daily) S.daily.finished = true; save(); };
+  $('#daily').onclick = () => free(dailyPuzzles)(!!dDone);
+  if ($('#more')) $('#more').onclick = () => free(extraLesson)();
+  if ($('#bc')) $('#bc').onclick = () => free(blunderCheck)();
 }
 
 function evidence(it, dna) {
@@ -861,8 +941,8 @@ const PATS = () => [
 // "How to fix it": one habit in plain words for each repeated mistake — when to check, what to look at, what to do.
 const FIXK = { 'w:movedDefender': 'md', 'w:p_fork': 'fork', 'w:p_check': 'chk', 'w:p_mate': 'king', 'w:m_free': 'free', 'w:m_mate': 'mymate', 'w:b_quiet': 'quiet', 'w:grab': 'grab' };
 const FIXES = () => ({
-  hang: L('Перед каждым ходом: поле, куда иду, под боем? Если бьют, а защиты нет — ищи другой ход.', 'Before every move: is the square I move to attacked? If it can be taken and nothing defends it, pick another move.'),
-  threat: L('Сначала посмотри, что атакует его последний ход. Спаси фигуру, потом свой план.', 'First look at what their last move attacks. Save the piece, then play your plan.'),
+  hang: L('Перед каждым ходом проверь: может ли соперник съесть фигуру на поле, куда ты идёшь? Если да и защиты нет — ищи другой ход.', 'Before every move: is the square I move to attacked? If it can be taken and nothing defends it, pick another move.'),
+  threat: L('После каждого хода соперника спроси: какую мою фигуру он сейчас атакует? Сначала убери или защити её, потом свой план.', 'First look at what their last move attacks. Save the piece, then play your plan.'),
   king: L('Перед ходом найди все его шахи. Нет форточки у короля — сделай её ходом пешки.', 'Before moving, find all their checks. If your king has no air, give it some with a pawn move.'),
   fork: L('Перед ходом: может одна его фигура (чаще конь) бить две мои? Если да — поставь фигуры иначе.', 'Before moving: can one of their pieces (usually a knight) hit two of mine? If yes, place them differently.'),
   md: L('Перед ходом: кого защищает эта фигура? Уйдёт — кто останется без защиты?', 'Before moving: what is this piece guarding? If it leaves, what is left unprotected?'),
@@ -890,45 +970,11 @@ function eloWhy(T3) {
   const from = last[0].elo, to = last[last.length - 1].elo, lost = last.filter(g => g.lost);
   const evs = lessonEvents(true), ids = new Set(lost.map(g => g.id));
   let best = null;
-  for (const t of T3) { const n = new Set(evs.filter(e => ids.has(e.gameId) && t.pred(e)).map(e => e.gameId)).size; if (n && (!best || n > best.n)) best = { t, n }; }
+  const per = {};
+  for (const t of T3) { const n = new Set(evs.filter(e => ids.has(e.gameId) && t.pred(e)).map(e => e.gameId)).size; per[t.key] = n; if (n && (!best || n > best.n)) best = { t, n }; }
   const lostE = evs.filter(e => ids.has(e.gameId)), anyN = new Set(lostE.map(e => e.gameId)).size, techN = new Set(lostE.filter(tech).map(e => e.gameId)).size;
   const tcn = { rapid: L('рапиде', 'rapid'), blitz: L('блице', 'blitz'), bullet: L('пуле', 'bullet'), daily: L('заочных', 'daily') }[tc] || tc;
-  return { from, to, n: last.length, tcn, lost: lost.length, best, anyN, techN };
-}
-function weekPlan(T3) {
-  const t = i => T3[i % Math.max(1, T3.length)];
-  const tr = x => () => trainList(lessonEvents(true).filter(x.pred).sort((a, b) => byStrong(a, b) || b.date - a.date), x.title);
-  const d = [];
-  if (T3.length) d.push({ t: t(0).title, h: fixOf(t(0)), go: tr(t(0)) });
-  if (T3.length > 1) d.push({ t: t(1).title, h: fixOf(t(1)), go: tr(t(1)) });
-  if (T3.length > 2) d.push({ t: t(2).title, h: fixOf(t(2)), go: tr(t(2)) });
-  d.push({ t: L('Проверка перед ходом', 'Blunder check'), h: L('Заметь зевок до хода: 3 секунды на его шахи и взятия.', 'Spot the blunder before you move: 3 seconds on their checks and captures.'), go: blunderCheck });
-  if (T3.length) d.push({ t: L('Повтор: ', 'Review: ') + t(0).title.toLowerCase(), h: L('Позиции, где ты ошибся, вернутся. Реши их с первой попытки.', 'The positions you got wrong come back. Solve them on the first try.'), go: tr(t(0)) });
-  d.push({ t: L('5 задач на твои темы', '5 puzzles on your themes'), h: L('Новые позиции на те же ошибки.', 'New positions on the same mistakes.'), go: () => dailyPuzzles(false) });
-  while (d.length < 6) d.push({ t: L('Урок на твои ошибки', 'Lesson on your mistakes'), h: L('6 позиций из твоих партий.', '6 positions from your games.'), go: lesson });
-  d.push({ t: L('Сыграй 3 партии и обнови', 'Play 3 games, then refresh'), h: L('Играй с привычкой из дня 1. Потом нажми «Начать» — посмотрим, стало ли ошибок меньше.', 'Play with the habit from day 1. Then press Start and we will see if there are fewer mistakes.'), go: () => begin(S.user, { update: true }), now: true });
-  return d.slice(0, 7);
-}
-function weekHTML(T3) {
-  const W = S.week || (S.week = { start: today(), done: {} });
-  const days = weekPlan(T3), cur = days.findIndex((x, i) => !W.done[i + 1]);
-  const why = eloWhy(T3);
-  const wl = why ? (why.to < why.from
-    ? L(`Почему падает рейтинг (${why.from} → ${why.to} в ${why.tcn}): `, `Why your rating drops (${why.from} → ${why.to} in ${why.tcn}): `)
-    : L(`Рейтинг в ${why.tcn}: ${why.from} → ${why.to}. Где теряешь очки: `, `${why.tcn} rating: ${why.from} → ${why.to}. Where you lose points: `))
-    + (why.anyN ? L(`в ${why.anyN} из ${why.lost} проигранных партий была твоя ошибка, в ${why.techN} из них — зевок за один ход.`, `${why.anyN} of your ${why.lost} lost games had a mistake of yours, ${why.techN} of them a one-move blunder.`) : L('проигрыши в основном из-за ошибок ниже.', 'mostly the mistakes below.'))
-    + (why.best && why.best.n >= 3 ? L(` Чаще всего: «${why.best.t.title.toLowerCase()}».`, ` Most often: "${why.best.t.title.toLowerCase()}".`) : '') : '';
-  return `<section class="band"><div class="card week">
-    <p class="kicker">${L('Твой план на неделю', 'Your plan for the week')} · ~10 ${L('мин в день', 'min a day')}</p>
-    ${wl ? `<p class="why">${esc(wl)}</p>` : ''}
-    ${cur < 0 ? `<h2>${L('Неделя пройдена ✓', 'Week done ✓')}</h2><button class="btn" id="wknew">${L('Новая неделя', 'New week')}</button>` : ''}
-    <ol class="wkl">${days.map((x, i) => `<li class="${W.done[i + 1] ? 'done' : i === cur ? 'cur' : ''}"><span class="wkn">${W.done[i + 1] ? '✓' : i + 1}</span><div><b>${L('День', 'Day')} ${i + 1}. ${esc(x.t)}</b>${i === cur ? `<p>${esc(x.h)}</p><button class="btn small" id="wkgo">▶ ${L('Начать', 'Start')}</button>` : ''}</div></li>`).join('')}</ol>
-  </div></section>`;
-}
-function weekWire(T3) {
-  const days = weekPlan(T3), W = S.week, cur = days.findIndex((x, i) => !W.done[i + 1]);
-  if ($('#wkgo')) $('#wkgo').onclick = () => { const x = days[cur]; if (x.now) { W.done[cur + 1] = today(); save(); } else { W.pend = cur + 1; save(); } x.go(); };
-  if ($('#wknew')) $('#wknew').onclick = () => { S.week = { start: today(), done: {} }; save(); home(); };
+  return { from, to, n: last.length, tcn, lost: lost.length, best, anyN, techN, per, ids };
 }
 let T3C = null;
 function topThree() {
@@ -1040,7 +1086,7 @@ function bcCard() {
         <div id="after"></div></div></div>
   </section>`, null);
   cardToken = token;
-  $('#back').onclick = () => home();
+  $('#back').onclick = () => backTab();
   paintBoard($('#bd'), e.fen, { flip, hl: hl0, arrows: opts.map((o, k) => ({ uci: o.uci, c: k ? 'b' : 'a', lbl: k ? 'B' : 'A' })) });
   let busy = false;
   document.querySelectorAll('.bco').forEach(b => b.onclick = async () => {
@@ -1381,7 +1427,7 @@ function seeStep(e, day, m) {
   </section>`, null);
   cardToken = token;
   const leave = () => { SEEKEY = null; };
-  $('#back').onclick = () => { leave(); home(); };
+  $('#back').onclick = () => { leave(); backTab(); };
   $('#sprev').onclick = () => step(-1);
   $('#snext').onclick = () => step(1);
   $('#xpb').onclick = explore;
@@ -1482,7 +1528,7 @@ async function runPuzzle(P) {
   cardToken = token;
   // switching language mid-puzzle relabels the buttons; the texts of this card follow on the next one
   rerender = () => { if ($('#back')) $('#back').textContent = '← ' + L('Назад', 'Back'); if ($('#hint')) $('#hint').textContent = L('Подсказка', 'Hint'); if ($('#show')) $('#show').textContent = L('Показать ответ', 'Show answer'); };
-  $('#back').onclick = () => (P.onBack ? P.onBack() : home());
+  $('#back').onclick = () => (P.onBack ? P.onBack() : backTab());
   const hlLast = () => (st.last ? { [st.last.slice(0, 2)]: 'last', [st.last.slice(2, 4)]: 'last' } : {});
   const draw = extra => {
     if (!$('#bd')) return;
@@ -2185,7 +2231,7 @@ function streakNow() { if (window.RHA) return window.RHA.streakNow(); const s = 
 
 function finish() {
   const day = sess(); day.finished = true;
-  if (S.week && S.week.pend) { S.week.done[S.week.pend] = today(); S.week.pend = null; }
+  tdMark(day);
   if (window.RHA) window.RHA.track({ finished: true });
   if (day.isDaily || day.isBC) { save(); return finishView(); }
   if (day.extra) S.log = (S.log || []).concat([{ date: day.date, total: day.ids.length, first: day.first, x: 1 }]);
@@ -2197,20 +2243,21 @@ function finishView() {
   const day = sess();
   const top = C.buildDNA(summaries()).ranked[0];
   const unseen = unseenCount();
-  const steps = planSteps(), next = steps.find(x => !x.done);
+  const td = S.td && S.td.date === today() && S.td.mark ? S.td : null;
+  const tp = td ? tdParts(td.n, topThree()) : [], next = tp.find(x => !td.done[x.k]), fin = td && !next;
   const kick = day.isBC ? L('Проверка пройдена', 'Blunder check done') : day.isDaily ? L('Новые задачи решены', 'New puzzles done') : day.extra ? L('Задачи решены', 'Puzzles done') : L('Урок дня пройден', 'Today\'s lesson is done');
   const rule = day.isBC ? L('Перед ходом: что атакует его ход и что он возьмёт после моего?', 'Before moving: what does their move attack, and what can they take after mine?') : top ? C.CATS[top.cat].rule : C.CATS.missed.rule;
   shell(`<section class="band done"><div class="card focus">
     <p class="kicker">${kick}${streakNow() ? ' · ' + L(`серия ${streakNow()} ${C.plural(streakNow(), 'день', 'дня', 'дней')}`, `${streakNow()}-day streak`) : ''}</p>
     <h2>${day.isBC ? L(`${day.first} из ${day.ids.length} — без зевка`, `${day.first} of ${day.ids.length} without a blunder`) : L(`${day.first} из ${day.ids.length} — с первой попытки`, `${day.first} of ${day.ids.length} on the first try`)}</h2>
     <p class="rule">${esc(rule)}</p>
-    ${next ? `<button class="btn big" id="nxs">${L(`Дальше: шаг ${steps.indexOf(next) + 1} — ${esc(next.t.toLowerCase())}`, `Next: step ${steps.indexOf(next) + 1}, ${esc(next.t.toLowerCase())}`)}</button>`
-      : `<p>${L('План выполнен ✓ Новый — завтра.', "Plan done ✓ A new one tomorrow.")}</p>
+    ${next ? `<button class="btn big" id="nxs">${L(`Дальше: ${tp.indexOf(next) + 1} из ${tp.length} — ${esc(next.t.toLowerCase())}`, `Next: ${tp.indexOf(next) + 1} of ${tp.length}, ${esc(next.t.toLowerCase())}`)}</button>`
+      : `${fin ? `<p><b>${L('Тренировка дня пройдена ✓', "Today's training is done ✓")}</b> ${td.n < 7 ? L(`Завтра — день ${td.n + 1}.`, `Tomorrow: day ${td.n + 1}.`) : L('Неделя пройдена ✓', 'Week done ✓')}</p>` : ''}
     <button class="btn big ghost" id="more">${day.isDaily || !unseen ? L('Ещё 5 задач из базы', '5 more puzzles from the database') : L('Ещё из моих партий', 'More from my games')}</button>`}
     <button class="btn big ghost" id="h">${L('На главную', 'Home')}</button></div></section>`, () => finishView());
-  $('#h').onclick = () => home();
-  if ($('#nxs')) $('#nxs').onclick = () => next.go();
-  if ($('#more')) $('#more').onclick = () => (day.isDaily || !unseen ? dailyPuzzles(true) : extraLesson());
+  $('#h').onclick = () => toTab('home');
+  if ($('#nxs')) $('#nxs').onclick = () => tdStart();
+  if ($('#more')) $('#more').onclick = () => (day.isDaily || !unseen ? free(dailyPuzzles)(true) : free(extraLesson)());
   if (window.RHA) window.RHA.nudge($('.done .card'));
 }
 
@@ -3304,16 +3351,35 @@ function setArrows(el, arrows, flip) {
   if (arrows && arrows.length) b.insertAdjacentHTML('beforeend', arrowsSVG(arrows, flip));
 }
 
-// top navigation between the coach and the openings section
+// main menu, like Chess.com / Lichess: left column on computers, tab bar at the bottom on phones
+const NI = {
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
+  mist: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
+  pz: '<path d="M9 3h6v3a2 2 0 1 0 0 4v3h-3a2 2 0 1 0-4 0H5V9h3a2 2 0 1 0 0-4H9z" transform="translate(2 4)"/>',
+  open: '<path d="M4 5c3-1 6-1 8 1 2-2 5-2 8-1v14c-3-1-6-1-8 1-2-2-5-2-8-1z"/><path d="M12 6v14"/>',
+};
 function navHTML(active) {
-  return `<nav class="band topnav"><button class="tabn ${active === 'coach' ? 'on' : ''}" data-nav="coach">${L('Тренер', 'Coach')}</button><button class="tabn ${active === 'open' ? 'on' : ''}" data-nav="open">${L('Дебюты', 'Openings')}</button></nav>`;
+  if (active === 'coach') active = 'home';
+  const it = (k, t) => `<button class="snav${active === k ? ' on' : ''}" data-nav="${k}"${active === k ? ' aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${NI[k]}</svg><span>${t}</span></button>`;
+  return `<nav class="sidenav" aria-label="${L('Меню', 'Menu')}"><p class="brand snb"><i></i>rapidhomies</p>${it('home', L('Главная', 'Home'))}${it('mist', L('Мои ошибки', 'My mistakes'))}${it('pz', L('Задачи', 'Puzzles'))}${it('open', L('Дебюты', 'Openings'))}</nav>`;
 }
+const TABFN = { home: () => home(), mist: () => mistakes(), pz: () => puzzles(), open: () => openings() };
+let LASTTAB = 'home';
+// Home is the bottom of the history; every other tab is one step above it, so the phone's Back returns to Home.
+function toTab(k) {
+  app.onclick = null;
+  if (S && S.td) S.td.cur = null;
+  if (k === 'home') return NAV.d > 0 ? history.go(-NAV.d) : home();
+  const fn = TABFN[k];
+  if (NAV.d === 0) return go(fn);
+  NAV.fns[1] = fn; NAV.fns.length = 2;
+  if (NAV.d === 1) return fn();
+  history.go(1 - NAV.d);
+}
+// leaving a lesson goes back to the tab it was started from
+function backTab() { app.onclick = null; if (LASTTAB !== 'home') return TABFN[LASTTAB](); return NAV.d > 0 ? history.go(-NAV.d) : home(); }
 function navWire() {
-  for (const b of document.querySelectorAll('[data-nav]')) b.onclick = () => {
-    if (b.dataset.nav === 'open') return NAV.d > 1 ? history.go(1 - NAV.d) : NAV.d === 1 ? openings() : go(openings);
-    if (NAV.d > 0) return history.go(-NAV.d);
-    app.onclick = null; home();
-  };
+  for (const b of document.querySelectorAll('[data-nav]')) b.onclick = () => toTab(b.dataset.nav);
 }
 // v50: the phone's Back button goes one screen up inside the openings section (line -> course -> openings -> coach),
 // instead of leaving the site. Each deeper screen is one history entry; its draw function is kept by depth.
@@ -3334,23 +3400,23 @@ function loadOpenings() {
   if (window.OPENINGS) return Promise.resolve();
   return openingsLoading || (openingsLoading = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'openings.js'; sc.onload = res; sc.onerror = () => { openingsLoading = null; rej(new Error('openings')); }; document.head.appendChild(sc); }));
 }
-async function openings() {
-  if (OT && PG) return openingsHome(); // already loaded once: open at once (also after the phone's Back)
+async function openings() { LASTTAB = 'open'; if (await openingsLoad()) openingsHome(); }
+async function openingsLoad() {
+  if (OT && PG) return true; // already loaded once: open at once (also after the phone's Back)
   shell(`${navHTML('open')}<section class="band"><div class="card"><p id="oload">${L('Загружаю базу дебютов…', 'Loading the openings book…')}</p><span class="wtrack"><span class="wfill" id="olbar" style="width:3%"></span></span></div></section>`);
   navWire();
   const my = screenTok;
   const show = (t, f) => { if (screenTok !== my) return; const el = $('#oload'), b = $('#olbar'); if (el) el.textContent = t; if (b) b.style.width = Math.round(f * 100) + '%'; };
-  try { await loadOpenings(); } catch (e) { if (screenTok === my) home(L('Не получилось загрузить базу дебютов. Проверь интернет.', 'Could not load the openings book. Check your connection.')); return; }
-  if (screenTok !== my) return;
+  try { await loadOpenings(); } catch (e) { if (screenTok === my) home(L('Не получилось загрузить базу дебютов. Проверь интернет.', 'Could not load the openings book. Check your connection.')); return false; }
+  if (screenTok !== my) return false;
   await buildOpeningTree(f => show(L(`Готовлю дебюты… ${Math.round(f * 85)}%`, `Preparing openings… ${Math.round(f * 85)}%`), 0.05 + f * 0.8));
-  if (screenTok !== my) return;
+  if (screenTok !== my) return false;
   if (!PG) {
     show(L('Загружаю книгу ходов… 90%', 'Loading the move book… 90%'), 0.9);
     // the deep book is a bonus: without it the named lines still work; never wait for it more than 12 s
     try { await Promise.race([pgLoad(), sleep(12000)]); } catch (e) {}
   }
-  if (screenTok !== my) return;
-  openingsHome();
+  return screenTok === my;
 }
 
 // ---------------- boot ----------------
