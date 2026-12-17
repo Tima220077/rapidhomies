@@ -891,8 +891,9 @@ function eloWhy(T3) {
   const evs = lessonEvents(true), ids = new Set(lost.map(g => g.id));
   let best = null;
   for (const t of T3) { const n = new Set(evs.filter(e => ids.has(e.gameId) && t.pred(e)).map(e => e.gameId)).size; if (n && (!best || n > best.n)) best = { t, n }; }
+  const lostE = evs.filter(e => ids.has(e.gameId)), anyN = new Set(lostE.map(e => e.gameId)).size, techN = new Set(lostE.filter(tech).map(e => e.gameId)).size;
   const tcn = { rapid: L('рапиде', 'rapid'), blitz: L('блице', 'blitz'), bullet: L('пуле', 'bullet'), daily: L('заочных', 'daily') }[tc] || tc;
-  return { from, to, n: last.length, tcn, lost: lost.length, best };
+  return { from, to, n: last.length, tcn, lost: lost.length, best, anyN, techN };
 }
 function weekPlan(T3) {
   const t = i => T3[i % Math.max(1, T3.length)];
@@ -915,7 +916,8 @@ function weekHTML(T3) {
   const wl = why ? (why.to < why.from
     ? L(`Почему падает рейтинг (${why.from} → ${why.to} в ${why.tcn}): `, `Why your rating drops (${why.from} → ${why.to} in ${why.tcn}): `)
     : L(`Рейтинг в ${why.tcn}: ${why.from} → ${why.to}. Где теряешь очки: `, `${why.tcn} rating: ${why.from} → ${why.to}. Where you lose points: `))
-    + (why.best ? L(`в ${why.best.n} из ${why.lost} проигранных партий — «${why.best.t.title.toLowerCase()}».`, `in ${why.best.n} of ${why.lost} lost games: "${why.best.t.title.toLowerCase()}".`) : L('проигрыши в основном из-за ошибок выше.', 'mostly the mistakes above.')) : '';
+    + (why.anyN ? L(`в ${why.anyN} из ${why.lost} проигранных партий была твоя ошибка, в ${why.techN} из них — зевок за один ход.`, `${why.anyN} of your ${why.lost} lost games had a mistake of yours, ${why.techN} of them a one-move blunder.`) : L('проигрыши в основном из-за ошибок ниже.', 'mostly the mistakes below.'))
+    + (why.best && why.best.n >= 3 ? L(` Чаще всего: «${why.best.t.title.toLowerCase()}».`, ` Most often: "${why.best.t.title.toLowerCase()}".`) : '') : '';
   return `<section class="band"><div class="card week">
     <p class="kicker">${L('Твой план на неделю', 'Your plan for the week')} · ~10 ${L('мин в день', 'min a day')}</p>
     ${wl ? `<p class="why">${esc(wl)}</p>` : ''}
