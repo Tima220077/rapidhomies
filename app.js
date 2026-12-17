@@ -696,7 +696,7 @@ function mistakes() {
   const costCard = why ? `<section class="band"><div class="card cost">
     <p class="kicker">${L('Почему ты проигрываешь', 'Why you lose')}</p>
     <h2>${best ? L(`Больше всего партий стоит ошибка «${esc(best.t.title.toLowerCase())}»`, `The mistake that costs most games: "${esc(best.t.title.toLowerCase())}"`) : L('Где ты теряешь очки', 'Where you lose points')}</h2>
-    <p>${best ? L(`Она была в ${best.n} из ${why.lost} твоих последних проигранных партий. Пример ниже, в карточке №${T3.indexOf(best.t) + 1}.`, `It happened in ${best.n} of your ${why.lost} latest lost games. See the example in card #${T3.indexOf(best.t) + 1} below.`) : L(`В ${why.anyN} из ${why.lost} последних проигранных партий была одна из ошибок ниже.`, `${why.anyN} of your ${why.lost} latest lost games had one of the mistakes below.`)}</p>
+    <p>${best ? L(`Она была в ${best.n} из ${why.lostAll} твоих проигранных партий. Пример из такой партии — ниже, в карточке №${T3.indexOf(best.t) + 1}.`, `It happened in ${best.n} of your ${why.lostAll} lost games. An example from one of them is in card #${T3.indexOf(best.t) + 1} below.`) : L(`В ${why.anyN} из ${why.lost} последних проигранных партий была одна из ошибок ниже.`, `${why.anyN} of your ${why.lost} latest lost games had one of the mistakes below.`)}</p>
     <p class="muted small">${L(`Рейтинг в ${why.tcn} за последние ${why.n} ${C.plural(why.n, 'партию', 'партии', 'партий')}: ${why.from} → ${why.to}.`, `${why.tcn} rating over the last ${why.n} games: ${why.from} → ${why.to}.`)}</p>
   </div></section>` : '';
   shell(`
@@ -970,11 +970,11 @@ function eloWhy(T3) {
   const from = last[0].elo, to = last[last.length - 1].elo, lost = last.filter(g => g.lost);
   const evs = lessonEvents(true), ids = new Set(lost.map(g => g.id));
   let best = null;
-  const per = {};
-  for (const t of T3) { const n = new Set(evs.filter(e => ids.has(e.gameId) && t.pred(e)).map(e => e.gameId)).size; per[t.key] = n; if (n && (!best || n > best.n)) best = { t, n }; }
+  const per = {}, allIds = new Set(gs.filter(g => g.lost).map(g => g.id));
+  for (const t of T3) { const n = new Set(evs.filter(e => allIds.has(e.gameId) && t.pred(e)).map(e => e.gameId)).size; per[t.key] = n; if (n && (!best || n > best.n)) best = { t, n }; }
   const lostE = evs.filter(e => ids.has(e.gameId)), anyN = new Set(lostE.map(e => e.gameId)).size, techN = new Set(lostE.filter(tech).map(e => e.gameId)).size;
   const tcn = { rapid: L('рапиде', 'rapid'), blitz: L('блице', 'blitz'), bullet: L('пуле', 'bullet'), daily: L('заочных', 'daily') }[tc] || tc;
-  return { from, to, n: last.length, tcn, lost: lost.length, best, anyN, techN, per, ids };
+  return { from, to, n: last.length, tcn, lost: lost.length, best, anyN, techN, per, ids: allIds, lostAll: allIds.size };
 }
 let T3C = null;
 function topThree() {
@@ -3355,7 +3355,7 @@ function setArrows(el, arrows, flip) {
 const NI = {
   home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
   mist: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
-  pz: '<path d="M9 3h6v3a2 2 0 1 0 0 4v3h-3a2 2 0 1 0-4 0H5V9h3a2 2 0 1 0 0-4H9z" transform="translate(2 4)"/>',
+  pz: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   open: '<path d="M4 5c3-1 6-1 8 1 2-2 5-2 8-1v14c-3-1-6-1-8 1-2-2-5-2-8-1z"/><path d="M12 6v14"/>',
 };
 function navHTML(active) {
