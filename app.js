@@ -376,6 +376,8 @@ function shell(inner, redraw) {
   fitBoard();
 }
 // laptop/desktop: board fills the screen height like on Chess.com / Lichess (phones keep their own --bs sizing)
+// board tap = Next/◀▶ only on touch screens (phones, tablets); a mouse never moves the game by clicking the board
+const tapNav = () => !!(window.matchMedia && matchMedia('(pointer: coarse)').matches) && !matchMedia('(any-pointer: fine)').matches || (navigator.maxTouchPoints > 0 && window.innerWidth <= 700);
 function fitBoard() {
   const r = document.documentElement;
   const pc = window.innerWidth > 900 && document.querySelector('.lesson > .play > .pcol');
@@ -1000,7 +1002,9 @@ function bcCard() {
     let gone = false;
     const next = () => { if (gone) return; gone = true; day.idx++; save(); day.idx < day.ids.length ? bcCard() : finish(); };
     $('#nx').onclick = next;
-    const bd = $('#bd'); bd.classList.add('tapnext'); bd.onclick = next; // after the answer a tap on the board = Next
+    // phone: after the answer a tap on the board = Next (people swipe/tap like reels). Computer: no board click — the button, Enter or →.
+    const bd = $('#bd'); if (tapNav()) { bd.classList.add('tapnext'); bd.onclick = next; }
+    SEEKEY = ev => { if (!$('#nx') || $('#bd') !== bd) { SEEKEY = null; return; } if (ev.key === 'ArrowRight' || ev.key === 'Enter') { ev.preventDefault(); next(); } };
     $('#nx').focus({ preventScroll: true });
   });
 }
@@ -1300,7 +1304,7 @@ function seeStep(e, day, m) {
       <div class="side">
         <div id="txt" class="seetxt" aria-live="polite"></div>
         <p class="meta2 muted small">vs ${esc(e.opponent)}, ${esc(fmtDate(e.date))} · <button class="linkbtn" id="xpb">🔍 ${L('Разобрать на доске', 'Explore on the board')}</button></p>
-        <div class="row seenav"><button class="btn ghost navb" id="sprev" aria-label="${L('Назад на ход', 'Previous move')}">◀</button><span class="cnt" id="cnt"></span><button class="btn navb fwd" id="snext" aria-label="${L('Следующий ход', 'Next move')}">▶</button><button class="btn big" id="nx">${L('Найди ход лучше →', 'Find a better move →')}</button></div></div></div>
+        <div class="row seenav"><button class="btn ghost navb" id="sprev" aria-label="${L('Назад на ход', 'Previous move')}" title="${L('Назад (←)', 'Back (←)')}">◀</button><span class="cnt" id="cnt"></span><button class="btn navb fwd" id="snext" aria-label="${L('Следующий ход', 'Next move')}" title="${L('Вперёд (→)', 'Next (→)')}">▶</button><button class="btn big" id="nx">${L('Найди ход лучше →', 'Find a better move →')}</button></div></div></div>
   </section>`, null);
   cardToken = token;
   const leave = () => { SEEKEY = null; };
@@ -1310,8 +1314,8 @@ function seeStep(e, day, m) {
   $('#xpb').onclick = explore;
   $('#nx').onclick = () => { leave(); day.seen[e.id] = 1; save(); card(); };
   SEEKEY = ev => { if (!alive()) { SEEKEY = null; return; } if (XP) return; if (ev.key === 'ArrowRight') { ev.preventDefault(); step(1); } else if (ev.key === 'ArrowLeft') { ev.preventDefault(); step(-1); } };
-  // tap the right/left half of the board = next/previous move (the board is not playable on this screen)
-  $('#bd').onclick = ev => { const r = $('#bd').getBoundingClientRect(); step(ev.clientX > r.left + r.width / 2 ? 1 : -1); };
+  // phone: tap the right/left half of the board = next/previous move. Computer: only ◀ ▶ and the arrow keys.
+  if (tapNav()) $('#bd').onclick = ev => { const r = $('#bd').getBoundingClientRect(); step(ev.clientX > r.left + r.width / 2 ? 1 : -1); };
   day.seen = day.seen || {};
   show(P0, false);
 }
