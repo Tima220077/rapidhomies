@@ -626,11 +626,12 @@ function home(note) {
     <h2>${L(`${nAll} ${C.plural(nAll, 'ошибка', 'ошибки', 'ошибок')} в твоих партиях`, `${nAll} mistakes in your games`)}</h2>
     <div class="dbar"><div class="drow"><span>${L('Зевки', 'Blunders')}<small>${L('видно за один ход', 'visible in one move')}</small></span><b>${nTech}</b><i style="--w:${Math.round(nTech / nAll * 100)}%"></i></div>
       <div class="drow calc"><span>${L('Ошибки расчёта', 'Calculation mistakes')}<small>${L('нужно было считать', 'needed calculation')}</small></span><b>${nAll - nTech}</b><i style="--w:${Math.round((nAll - nTech) / nAll * 100)}%"></i></div></div>
+    <p class="dfix"><b>${L('Как исправить', 'How to fix it')}:</b> ${L('зевки — 3 секунды проверки перед каждым ходом (шаг «Проверка перед ходом»). Ошибки расчёта — досчитывай до конца: что он ответит на мой ход (шаг «Урок»).', 'blunders: a 3-second check before every move (the "Blunder check" step). Calculation mistakes: calculate to the end, what will they reply to my move (the "Lesson" step).')}</p>
   </div></section>` : ''}
   ${T3.length ? `<section class="band"><div class="card focus">
     <p class="kicker">${L('Над чем работаем', 'What we work on')}</p>
     <h2>${T3.length === 1 ? L('Твоя главная ошибка', 'Your main mistake') : L(`${T3.length} ошибки, которые ты повторяешь`, `${T3.length} mistakes you keep repeating`)}</h2>
-    <ol class="top3">${T3.map((t, i) => `<li><button class="t3b" data-i="${i}" aria-expanded="false"><span class="t3t">${esc(t.title)}<em class="tk ${t.tech ? 'tb' : 'tc'}">${t.tech ? L('зевок', 'blunder') : L('расчёт', 'calculation')}</em></span><small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small><span class="chev" aria-hidden="true">›</span></button><div class="t3p" hidden></div></li>`).join('')}</ol>
+    <ol class="top3">${T3.map((t, i) => `<li><button class="t3b" data-i="${i}" aria-expanded="false"><span class="t3t">${esc(t.title)}<em class="tk ${t.tech ? 'tb' : 'tc'}">${t.tech ? L('зевок', 'blunder') : L('расчёт', 'calculation')}</em></span><small>${L(`${t.n} ${C.plural(t.n, 'раз', 'раза', 'раз')}`, `${t.n}×`)}</small><span class="chev" aria-hidden="true">›</span></button><div class="t3fix"><p><b>${L('Как исправить', 'How to fix it')}:</b> ${esc(fixOf(t))}</p><button class="btn small t3tr" data-i="${i}">▶ ${L('Тренировать', 'Train it')}</button></div><div class="t3p" hidden></div></li>`).join('')}</ol>
   </div></section>` : ''}
   <section class="band"><details class="card moreall"${S.pending ? ' open' : ''}><summary>${L('Ещё', 'More')}</summary>
     <div class="row"><button class="btn ghost" id="upd">${L('Обновить партии', 'Refresh games')}</button><button class="btn ghost" id="sw">${L('Сменить игрока', 'Switch player')}</button></div>
@@ -663,6 +664,7 @@ function home(note) {
     pan.hidden = !open; b.setAttribute('aria-expanded', open); b.classList.toggle('on', open);
     if (open && !pan.dataset.done) { pan.dataset.done = 1; t3Panel(t, pan); }
   });
+  document.querySelectorAll('.t3tr').forEach(b => b.onclick = () => { const t = T3[+b.dataset.i]; trainList(lessonEvents(true).filter(t.pred).sort((a, c) => byStrong(a, c) || c.date - a.date), t.title); });
   if ($('#more')) $('#more').onclick = () => extraLesson();
   $('#pzr').onchange = ev => { S.pzRating = ev.target.value; if (S.daily) S.daily.finished = true; save(); };
   $('#daily').onclick = () => dailyPuzzles(!!(S.daily && S.daily.date === today() && S.daily.finished));
@@ -854,6 +856,23 @@ const PATS = () => [
   { key: 'quiet', pred: e => e.cat === 'tactic' && (e.punish === 'attack' || e.punish === 'quiet'), t: L('Не видишь тихий ход соперника с угрозой', "You miss the opponent's quiet move with a threat"), rule: L('Какой его тихий ход создаёт угрозу?', 'Which quiet move of theirs makes a threat?') },
   { key: 'tactic', pred: e => e.cat === 'tactic', t: L('Не проверяешь ответ соперника на свой ход', "You don't check the opponent's reply to your move"), rule: C.CATS.tactic.rule },
 ];
+// "How to fix it": one habit in plain words for each repeated mistake — when to check, what to look at, what to do.
+const FIXK = { 'w:movedDefender': 'md', 'w:p_fork': 'fork', 'w:p_check': 'chk', 'w:p_mate': 'king', 'w:m_free': 'free', 'w:m_mate': 'mymate', 'w:b_quiet': 'quiet', 'w:grab': 'grab' };
+const FIXES = () => ({
+  hang: L('Перед каждым ходом: поле, куда иду, под боем? Если бьют, а защиты нет — ищи другой ход.', 'Before every move: is the square I move to attacked? If it can be taken and nothing defends it, pick another move.'),
+  threat: L('Сначала посмотри, что атакует его последний ход. Спаси фигуру, потом свой план.', 'First look at what their last move attacks. Save the piece, then play your plan.'),
+  king: L('Перед ходом найди все его шахи. Нет форточки у короля — сделай её ходом пешки.', 'Before moving, find all their checks. If your king has no air, give it some with a pawn move.'),
+  fork: L('Перед ходом: может одна его фигура (чаще конь) бить две мои? Если да — поставь фигуры иначе.', 'Before moving: can one of their pieces (usually a knight) hit two of mine? If yes, place them differently.'),
+  md: L('Перед ходом: кого защищает эта фигура? Уйдёт — кто останется без защиты?', 'Before moving: what is this piece guarding? If it leaves, what is left unprotected?'),
+  chk: L('После своего хода найди все его шахи. Если шах бьёт и фигуру — не делай этот ход.', 'After your move, find all their checks. If a check also hits a piece, do not play it.'),
+  mymate: L('Его король рядом? Перебери все свои шахи, прежде чем ходить.', 'Their king nearby? Try every check you have before you move.'),
+  free: L('Каждый ход сначала спроси: какую его фигуру можно взять даром? Потом всё остальное.', 'Every move, first ask: which of their pieces can I take for free? Then everything else.'),
+  win: L('Перед ходом перебери все свои шахи и взятия. Один из них часто выигрывает.', 'Before moving, go through all your checks and captures. One of them often wins.'),
+  quiet: L('После его хода спроси: что он хочет сделать следующим ходом? Сначала ответь на угрозу.', 'After their move ask: what do they want to do next? Answer the threat first.'),
+  tactic: L('Выбрал ход — не делай сразу. 3 секунды: какие у него шахи и взятия после него?', 'Picked a move? Wait 3 seconds: what checks and captures do they have after it?'),
+  grab: L('Тебе отдают фигуру? Сначала найди, что он сделает после взятия.', 'Something offered for free? First find what they do after you take.'),
+});
+const fixOf = t => { const k = FIXK[t.key] || t.key.replace(/^[pw]:/, ''); return FIXES()[k] || (t.rule ? L(`Перед каждым ходом спроси себя: «${t.rule}» Нашёл проблему — ищи другой ход.`, `Before every move ask: "${t.rule}" Found a problem? Pick another move.`) : ''); };
 let T3C = null;
 function topThree() {
   const evs = lessonEvents(true);
@@ -883,15 +902,12 @@ function t3Panel(t, pan) {
   const list = lessonEvents(true).filter(t.pred).sort((a, b) => byStrong(a, b) || b.date - a.date);
   let shown = 0;
   const row = (e, i) => `<li class="t3r"><button class="t3go" data-id="${esc(e.id)}"><span class="t3n">${i + 1}</span><span class="t3o">vs ${esc(e.opponent || '?')}<small>${esc(fmtDate(e.date))} · ${L('ход', 'move')} ${e.moveNo} · ${e.color === 'w' ? L('белые', 'White') : L('чёрные', 'Black')}</small></span><span class="t3s">${L('Решить', 'Solve')} ›</span></button>${safeUrl(e.url) ? `<a class="t3l" href="${esc(safeUrl(e.url))}" target="_blank" rel="noopener" title="${L('Открыть партию', 'Open the game')}">${L('партия', 'game')} ↗</a>` : ''}</li>`;
-  pan.innerHTML = `${ruleHero(t.rule, true)}
-    <button class="btn" data-k="train">${L('▶ Тренировать эту ошибку', '▶ Train this mistake')}</button>
-    <p class="muted small">${L(`Позиций: ${list.length}. Нажми на любую, чтобы решить.`, `${list.length} positions. Tap one to solve it.`)}</p>
+  pan.innerHTML = `<p class="muted small">${L(`Позиций: ${list.length}. Нажми на любую, чтобы решить.`, `${list.length} positions. Tap one to solve it.`)}</p>
     <ol class="t3list"></ol><button class="btn ghost" data-k="more" hidden>${L('Показать ещё', 'Show more')}</button>`;
   const ol = pan.querySelector('.t3list'), more = pan.querySelector('[data-k=more]');
   const page = () => { ol.insertAdjacentHTML('beforeend', list.slice(shown, shown + 10).map((e, k) => row(e, shown + k)).join('')); shown = Math.min(list.length, shown + 10); more.hidden = shown >= list.length; };
   page();
   more.onclick = page;
-  pan.querySelector('[data-k=train]').onclick = () => trainList(list, t.title);
   ol.onclick = ev => { const b = ev.target.closest('.t3go'); const e = b && list.find(x => x.id === b.dataset.id); if (e) trainList([e], t.title); };
 }
 // ---------------- blunders vs thinking mistakes ----------------
