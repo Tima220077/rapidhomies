@@ -53,8 +53,10 @@
     async boot() {
       try {
         const u = await Promise.race([wasmURL(), new Promise(r => setTimeout(() => r(null), 25000))]);
+        // v78: the script as a blob from the page (app.js), so the worker makes no request of its own
+        const js = typeof window.rhJs === 'function' ? await Promise.race([window.rhJs(), new Promise(r => setTimeout(() => r(null), 16000))]) : null;
         if (this.dead) return;
-        this.w = new Worker(Explorer.engineDir + 'stockfish-18-lite-single.js' + (u ? '#' + encodeURIComponent(u) : ''));
+        this.w = new Worker((js || Explorer.engineDir + 'stockfish-18-lite-single.js') + (u ? '#' + encodeURIComponent(u) : ''));
         this.w.onmessage = e => this.on(String(e.data));
         this.w.onerror = () => this.fail();
         this.dog = setTimeout(() => this.fail(), 45000);
