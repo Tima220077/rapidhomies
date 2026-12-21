@@ -72,8 +72,24 @@ async function dropEngineCache(why) {
   if (dropped) return; dropped = true;
   dbg('drop engine cache: ' + why);
   try { if (window.caches) for (const k of await caches.keys()) if (k.startsWith('rhe-')) await caches.delete(k); } catch (e) {}
-  wasmP = null;
+  wasmP = null; jsP = null;
 }
+// v78: the engine's script is also loaded by the page and handed to the worker as a blob. Found live with ?dbg=1:
+// right after a new version of the site, while the service worker was being replaced, the worker's own request for
+// its script hung, and Stockfish stayed silent for good (eng1 silent, eng2 20 s later fine). A blob needs no request.
+let jsP = null;
+function engineJs() {
+  if (!jsP) jsP = (async () => {
+    try {
+      const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 15000);
+      const r = await fetch('engine/stockfish-18-lite-single.js', { signal: ac.signal }).finally(() => clearTimeout(t));
+      if (r.ok) { const txt = await r.text(); if (txt.length > 10000) return URL.createObjectURL(new Blob([txt], { type: 'text/javascript' })); }
+    } catch (e) {}
+    jsP = null; return null; // the worker then loads the file itself
+  })();
+  return jsP;
+}
+window.rhJs = engineJs;
 function wasmBlob() {
   if (!wasmP) wasmP = (async () => {
     try {
@@ -119,10 +135,10 @@ class Engine {
       // Download the engine on the main thread and hand it to the worker as a blob:
       // some in-app browsers block network requests made from inside workers.
       // One download serves every engine (they used to fetch the same 7 MB file each).
-      const blob = await wasmBlob();
-      dbg('eng' + this.id + ' wasm ' + (blob ? 'blob' : 'none'));
+      const [blob, js] = await Promise.all([wasmBlob(), engineJs()]);
+      dbg('eng' + this.id + ' wasm ' + (blob ? 'blob' : 'none') + ', js ' + (js ? 'blob' : 'file'));
       if (this.dead) throw new Error('engine-timeout');
-      this.w = new Worker('engine/stockfish-18-lite-single.js' + (blob ? '#' + encodeURIComponent(blob) : ''));
+      this.w = new Worker((js || 'engine/stockfish-18-lite-single.js') + (blob ? '#' + encodeURIComponent(blob) : ''));
       let first = true;
       // v77: a worker that says nothing at all within 20 s never starts (found live: a broken cached copy of the
       // engine files). Give up early, drop the cached copy and start a fresh engine instead of waiting 45 s.

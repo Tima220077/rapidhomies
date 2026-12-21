@@ -1,5 +1,5 @@
 /* rapidhomies service worker: makes the site installable, opens fast offline-tolerant, shows reminders. */
-const CACHE = 'rh-v77';
+const CACHE = 'rh-v78';
 // The engine (7 MB) lives in its own cache that a new version of the site does not wipe:
 // it used to be downloaded again after every update, and puzzles waited for it.
 // v77: new name = every browser downloads the engine once more (a broken cached copy kept it from starting)
