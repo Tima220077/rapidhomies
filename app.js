@@ -1739,9 +1739,9 @@ async function runPuzzle(P) {
     if (!good) {
       const ch = new Chess(st.fen); ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' });
       if (ch.isCheckmate()) good = true;
-      else if (!P.noEngine && (P.solution ? engUp : st.bestWp != null)) {
+      else if (!P.noEngine && (P.solution || st.bestWp != null)) { // v74: a database puzzle also waits for the engine to explain the miss
         st.busy = true; const ckT = setTimeout(() => { if (alive()) say(L('Проверяю ход…', 'Checking your move…')); }, 450);
-        try { const r = await engineSearch(ch.fen(), { nodes: 120000, multipv: 1 }, QUICK.check, 10000); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && !!r.lines[0] && wp >= st.bestWp - 4;
+        try { const r = await engineSearch(ch.fen(), { nodes: 120000, multipv: 1 }, QUICK.check, P.solution ? 8000 : 10000); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && !!r.lines[0] && wp >= st.bestWp - 4;
           if (!good && r.lines[0] && r.lines[0].pv[0]) { const rs = C.uciToSan(ch.fen(), r.lines[0].pv[0]); if (rs) refute = rs; refPv = r.lines[0].pv.slice(0, 12); refMate = r.lines[0].mate; refS = whiteScore(ch.fen(), r.lines[0]); } } catch (err) {}
         clearTimeout(ckT); st.busy = false;
         if (!alive()) return;
