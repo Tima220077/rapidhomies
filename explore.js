@@ -58,13 +58,15 @@
         this.w.onmessage = e => this.on(String(e.data));
         this.w.onerror = () => this.fail();
         this.dog = setTimeout(() => this.fail(), 45000);
+        // v77: a worker that says nothing within 20 s never starts (a broken cached copy): drop the copy, start again
+        this.mute = setTimeout(() => { if (!this.heard && !this.dead) { if (window.rhDropEngineCache) window.rhDropEngineCache('board engine silent'); this.fail(); } }, 20000);
         ['uci', 'setoption name Hash value 32', 'setoption name MultiPV value 3', 'isready'].forEach(c => this.send(c));
       } catch (e) { this.fail(); }
     }
     send(c) { try { this.w.postMessage(c); } catch (e) { this.fail(); } }
     on(l) {
       if (this.dead) return;
-      this.seen = Date.now();
+      this.seen = Date.now(); if (!this.heard) { this.heard = true; clearTimeout(this.mute); }
       if (l === 'readyok') {
         if (this.probeT) { clearTimeout(this.probeT); this.probeT = null; }
         if (this.st === 'boot') { clearTimeout(this.dog); this.st = 'idle'; this.pump(); }
@@ -101,7 +103,7 @@
     }
     busy() { return this.st === 'run' && !!this.job && !this.job.bg; }
     fail() { if (this.dead) return; this.kill(); if (this.onFail) this.onFail(); }
-    kill() { this.dead = true; clearTimeout(this.dog); clearTimeout(this.probeT); clearInterval(this.tick); if (shared === this) shared = null; try { if (this.w) { this.w.postMessage('quit'); this.w.terminate(); } } catch (e) {} }
+    kill() { this.dead = true; clearTimeout(this.dog); clearTimeout(this.mute); clearTimeout(this.probeT); clearInterval(this.tick); if (shared === this) shared = null; try { if (this.w) { this.w.postMessage('quit'); this.w.terminate(); } } catch (e) {} }
   }
   let shared = null;
   function sharedEng(onFail) {

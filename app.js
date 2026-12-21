@@ -65,13 +65,13 @@ function save() {
 // ---------------- engine ----------------
 let wasmP = null;
 const WASM_BYTES = 7295411; // engine/stockfish-18-lite-single.wasm (the loader checks the same number)
-// v76: the engine files live in their own cache (sw.js, 'rhe-sf18'). If the engine does not start from them,
+// v76: the engine files live in their own cache (sw.js, 'rhe-…'). If the engine does not start from them,
 // they are deleted once, so the next start downloads them fresh.
-let dropped = false;
+let dropped = false, bootRetried = false;
 async function dropEngineCache(why) {
   if (dropped) return; dropped = true;
   dbg('drop engine cache: ' + why);
-  try { if (window.caches) await caches.delete('rhe-sf18'); } catch (e) {}
+  try { if (window.caches) for (const k of await caches.keys()) if (k.startsWith('rhe-')) await caches.delete(k); } catch (e) {}
   wasmP = null;
 }
 function wasmBlob() {
@@ -102,7 +102,7 @@ function dbg(m) {
   if (!el) { el = document.createElement('pre'); el.id = 'rhdbg'; el.style.cssText = 'position:fixed;left:4px;top:4px;z-index:9999;max-width:60vw;max-height:40vh;overflow:auto;margin:0;padding:6px;font:11px/1.3 monospace;background:rgba(0,0,0,.8);color:#7f7;border-radius:6px;pointer-events:none;white-space:pre-wrap'; document.body.appendChild(el); }
   el.textContent = (((performance.now() / 1000).toFixed(1) + 's ' + m) + '\n' + el.textContent).slice(0, 3000);
 }
-window.rhDbg = dbg; // the analysis board (explore.js) uses the same download instead of a second 7 MB copy
+window.rhDbg = dbg; window.rhDropEngineCache = dropEngineCache; // the analysis board (explore.js) uses the same download instead of a second 7 MB copy
 // v72: every live engine, so they can be checked when the page comes back (see probeEngines)
 const ENGINES = new Set();
 class Engine {
@@ -124,7 +124,10 @@ class Engine {
       if (this.dead) throw new Error('engine-timeout');
       this.w = new Worker('engine/stockfish-18-lite-single.js' + (blob ? '#' + encodeURIComponent(blob) : ''));
       let first = true;
-      this.w.onmessage = e => { if (first) { first = false; dbg('eng' + this.id + ' first: ' + String(e.data).slice(0, 40)); } this.on(String(e.data)); };
+      // v77: a worker that says nothing at all within 20 s never starts (found live: a broken cached copy of the
+      // engine files). Give up early, drop the cached copy and start a fresh engine instead of waiting 45 s.
+      this.mute = setTimeout(() => { if (first && !this.dead) { dbg('eng' + this.id + ' silent 20 s'); this.fail(); } }, 20000);
+      this.w.onmessage = e => { if (first) { first = false; clearTimeout(this.mute); dbg('eng' + this.id + ' first: ' + String(e.data).slice(0, 40)); } this.on(String(e.data)); };
       this.w.onerror = e => { dbg('eng' + this.id + ' worker error ' + (e && e.message)); this.fail(); };
       this.send('uci'); this.send('setoption name Hash value ' + hash); this.send('isready');
       return ok;
@@ -145,13 +148,18 @@ class Engine {
   // the worker crashed or a search never finished: answer the waiting search and start fresh next time
   fail() {
     dbg('eng' + this.id + ' fail');
+    clearTimeout(this.mute);
     clearTimeout(this.dog); clearTimeout(this.boot); clearTimeout(this._probe); this._probe = null;
     ENGINES.delete(this);
     const cb = this.cb; this.cb = null;
     try { if (this.w) this.w.terminate(); } catch (e) {}
     if (engine === this) engine = null;
     this.dead = true;
-    if (this._ok && this._rej) { this._ok = null; this._rej(new Error('engine-crash')); dropEngineCache('engine did not start'); }
+    if (this._ok && this._rej) {
+      this._ok = null; this._rej(new Error('engine-crash'));
+      // the engine never started: drop the cached files, and have the screen's engine start again right away
+      dropEngineCache('engine did not start').then(() => { if (!this.bulk && !engine && !bootRetried) { bootRetried = true; getEngine(); } });
+    }
     if (cb) cb({ lines: [], failed: true });
   }
   on(l) {
@@ -1632,7 +1640,15 @@ async function runPuzzle(P) {
   // The board stays live meanwhile; only a move that needs the engine's verdict waits for it.
   async function engineSearch(f, o, ms, waitMs) {
     if (P.noEngine) return { lines: [] };
-    const up = await within(eng.ready.then(() => true, () => false), waitMs, false);
+    // wait for the engine; if it dies while starting, wait for its replacement (same total limit)
+    const until = performance.now() + waitMs;
+    let up = false;
+    for (let k = 0; k < 3 && !up; k++) {
+      const left = until - performance.now(); if (left <= 0) break;
+      const e = getEngine();
+      up = await within(e.ready.then(() => true, () => false), left, false);
+      if (!up && !e.dead) break; // still starting: out of time
+    }
     dbg('search up=' + up + ' alive=' + !!alive());
     if (!up || !alive()) return { lines: [], late: true };
     engUp = true;
