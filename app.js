@@ -76,9 +76,14 @@ function wasmBlob() {
   })();
   return wasmP;
 }
+window.rhWasm = wasmBlob; // the analysis board (explore.js) uses the same download instead of a second 7 MB copy
+// v72: every live engine, so they can be checked when the page comes back (see probeEngines)
+const ENGINES = new Set();
 class Engine {
-  constructor() {
+  constructor(opt) {
     this.cb = null; this.lines = {};
+    ENGINES.add(this);
+    const hash = (opt && opt.hash) || 32;
     // one deadline for the whole start (download + compile): it used to start only after the download,
     // so a stalled download left "Checking the position…" on screen for good
     const ok = new Promise((res, rej) => { this._ok = res; this._rej = rej; }); ok.catch(() => {});
@@ -92,17 +97,26 @@ class Engine {
       this.w = new Worker('engine/stockfish-18-lite-single.js' + (blob ? '#' + encodeURIComponent(blob) : ''));
       this.w.onmessage = e => this.on(String(e.data));
       this.w.onerror = () => this.fail();
-      this.send('uci'); this.send('setoption name Hash value 32'); this.send('isready');
+      this.send('uci'); this.send('setoption name Hash value ' + hash); this.send('isready');
       return ok;
     })();
     this.ready.then(() => clearTimeout(this.boot), () => clearTimeout(this.boot));
     // searches wait for the engine to be up (a search sent before that went to a worker that did not exist yet)
     this.chain = this.ready.catch(() => {});
   }
-  send(c) { if (this.w) this.w.postMessage(c); }
+  send(c) { if (this.w) try { this.w.postMessage(c); } catch (e) { this.fail(); } }
+  // v72: a phone (or a laptop that slept) can kill the worker while the page is in the background, without any error.
+  // The engine then never answers again, and every screen waited in vain ("Stockfish does not work").
+  // `isready` is answered at once even during a search; no answer in time = dead: replace it.
+  probe(ms) {
+    if (this.dead || !this.w || this._ok || this._probe) return; // still starting: the boot deadline covers that
+    this._probe = setTimeout(() => { this._probe = null; this.fail(); }, ms || 4000);
+    this.send('isready');
+  }
   // the worker crashed or a search never finished: answer the waiting search and start fresh next time
   fail() {
-    clearTimeout(this.dog); clearTimeout(this.boot);
+    clearTimeout(this.dog); clearTimeout(this.boot); clearTimeout(this._probe); this._probe = null;
+    ENGINES.delete(this);
     const cb = this.cb; this.cb = null;
     try { if (this.w) this.w.terminate(); } catch (e) {}
     if (engine === this) engine = null;
@@ -111,7 +125,11 @@ class Engine {
     if (cb) cb({ lines: [], failed: true });
   }
   on(l) {
-    if (l === 'readyok' && this._ok) { this._ok(); this._ok = null; return; }
+    if (l === 'readyok') {
+      if (this._ok) { this._ok(); this._ok = null; }
+      if (this._probe) { clearTimeout(this._probe); this._probe = null; }
+      return;
+    }
     if (!this.cb) return;
     if (l.startsWith('info') && l.includes(' pv ')) {
       const mp = +((l.match(/ multipv (\d+)/) || [0, 1])[1]);
@@ -145,7 +163,11 @@ class Engine {
   }
 }
 let engine = null; // the engine for screens a person waits on; the bulk analysis never uses it
-function getEngine() { if (!engine) engine = new Engine(); return engine; }
+function getEngine() { if (!engine || engine.dead) engine = new Engine(); return engine; }
+function probeEngines() { for (const e of ENGINES) e.probe(4000); }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') probeEngines(); });
+window.addEventListener('pageshow', e => { if (e.persisted) probeEngines(); });
+window.addEventListener('online', probeEngines);
 // resolve with `p`, or with `dflt` after `ms`: a screen never waits longer than that for the engine
 function within(p, ms, dflt) { return Promise.race([p, new Promise(r => setTimeout(() => r(dflt), ms))]); }
 
@@ -246,8 +268,9 @@ async function analyseList(src, onProg) {
   async function worker(id) {
     // every analysis worker has its own engine: worker 0 used to share the puzzle engine, so a puzzle's
     // check waited in line behind the bulk analysis (and fought it for the CPU)
-    let eng = new Engine();
-    try { await eng.ready; } catch (e) { if (id > 0) return; eng = new Engine(); await eng.ready; }
+    // v72: 16 MB hash (the default) is plenty for 30k-node searches and saves memory: phones ran out with many engines
+    let eng = new Engine({ hash: 16 });
+    try { await eng.ready; } catch (e) { if (id > 0) return; eng = new Engine({ hash: 16 }); await eng.ready; }
     for (;;) {
       take();
       if (next >= parsed.length) { if (F.done) break; await F.wait(); continue; }
@@ -260,8 +283,17 @@ async function analyseList(src, onProg) {
       });
       let ev;
       // if the engine crashes mid-game, start a fresh one and redo this game once; never save fake evals
-      try { ev = await run(); }
-      catch (err) { save(); done -= mine; mine = 0; eng = new Engine(); await eng.ready; ev = await run(); }
+      // v72: up to 3 fresh engines per game (a phone can kill one in the background), then give up
+      for (let tries = 0; ; tries++) {
+        try { ev = await run(); break; }
+        catch (err) {
+          if (tries >= 2) throw err;
+          save(); done -= mine; mine = 0;
+          try { eng.w.terminate(); } catch (e) {}
+          await sleep(400 * (tries + 1));
+          eng = new Engine({ hash: 16 }); await eng.ready;
+        }
+      }
       // deeper re-check of the moves flagged as mistakes (keeps the fast evals if the engine fails here)
       try { ev = await C.verifyGame(p, ev, async (f, o) => { const r = await eng.analyse(f, o); if (r.failed) throw new Error('engine-crash'); return r; }, { nodes: 120000 }); } catch (err) {}
       const slim = ev.map(s => ({ c: s.c, m: s.m, b: s.b, p: (s.p || []).slice(0, 8) }));
@@ -270,6 +302,7 @@ async function analyseList(src, onProg) {
       if (finished % 3 === 0) save();
     }
     try { eng.w.terminate(); } catch (e) {}
+    ENGINES.delete(eng);
   }
   await Promise.all(Array.from({ length: W }, (_, i) => worker(i)));
   save();
@@ -1320,7 +1353,7 @@ function card() {
   const evA = rec && rec.ev && rec.ev[e.i + 1];
   const steps = m.tier === 'multi' ? (m.steps || 2) : 1;
   runPuzzle({
-    key: e.id, fen: e.fen, flip: e.color === 'b', prev: e.prev, fallbackBest: e.best, steps, total: day.ids.length, idx: day.idx,
+    key: e.id, fen: e.fen, flip: e.color === 'b', prev: e.prev, fallbackBest: e.best, fallbackPv: e.pv, steps, total: day.ids.length, idx: day.idx,
     pills: `<span class="pill pat">${esc(m.w || cat.title)}</span>${review ? `<span class="pill soft">${L('Повторение', 'Review')}</span>` : ''}`,
     sub: review ? L('Эту позицию ты уже видел. Вспомни правильный ход.', 'You have seen this one. Recall the right move.') : '',
     ruleTop: myRule,
@@ -1521,7 +1554,9 @@ function paintBoard(el, fen, o) {
 }
 async function runPuzzle(P) {
   const token = {};
-  const st = { fen: P.fen, last: P.prev, step: 0, tries: 0, hint: false, firstOk: true, sel: null, busy: true, done: false, played: [], lines0: null, best: null, bestWp: null, pv: null, oppSan: null };
+  // v72: the stored line from the game analysis lets a lesson go on (replies, next steps) before the engine is up
+  const pv0 = P.fallbackPv && P.fallbackBest && P.fallbackPv[0] && P.fallbackPv[0].slice(0, 4) === P.fallbackBest.slice(0, 4) ? P.fallbackPv.slice() : null;
+  const st = { fen: P.fen, last: P.prev, step: 0, tries: 0, hint: false, firstOk: true, sel: null, busy: true, done: false, played: [], lines0: null, best: null, bestWp: null, pv: pv0, oppSan: null };
   const alive = () => token === cardToken && $('#msg');
   shell(`
   <header class="top band"><button class="btn ghost" id="back">← ${L('Назад', 'Back')}</button>
@@ -1558,10 +1593,24 @@ async function runPuzzle(P) {
   const eng = { get ready() { return getEngine().ready; }, analyse: (f, o) => getEngine().analyse(f, o) };
   // Limits for what a person waits on. A puzzle with a known solution never waits for the engine at all;
   // otherwise a search stops after `ms`, and if the engine is still starting or busy, the screen goes on without it.
-  const QUICK = { ready: 3000, step0: 1500, reply: 1000, check: 1500, finish: 1500, slack: 1500 };
+  const QUICK = { step0: 1500, reply: 1000, check: 1500, finish: 1500, slack: 1500 };
   const quickAnalyse = (f, o, ms) => within(eng.analyse(f, Object.assign({ token, ms }, o)), ms + QUICK.slack, { lines: [], late: true });
-  let engUp = false; // a wrong move is explained with the engine only once it is up; nobody waits for it to start
-  if (!P.noEngine) getEngine().ready.then(() => { engUp = true; }, () => {}); // warm up in the background
+  let engUp = false;
+  // v72: wait for the engine to be up (up to `waitMs`), then search. It used to give up on an engine that was not up
+  // within 3 s, for the whole step: on a phone (or while games were being analysed) that was the usual case, and then
+  // a lesson stopped after one move, other good moves counted as wrong and nothing was explained.
+  // The board stays live meanwhile; only a move that needs the engine's verdict waits for it.
+  async function engineSearch(f, o, ms, waitMs) {
+    if (P.noEngine) return { lines: [] };
+    const up = await within(eng.ready.then(() => true, () => false), waitMs, false);
+    if (!up || !alive()) return { lines: [], late: true };
+    engUp = true;
+    let r = await quickAnalyse(f, o, ms);
+    // the engine was replaced or busy with an older search: one more try
+    if (alive() && !r.lines.length && (r.late || r.failed)) r = await quickAnalyse(f, o, ms);
+    return r;
+  }
+  if (!P.noEngine) eng.ready.then(() => { engUp = true; }, () => {}); // warm up in the background
 
   // v69: the board is live at once. The engine looks for the best move in the background;
   // only a move that is not the known best waits for it (and says so after a moment).
@@ -1569,15 +1618,21 @@ async function runPuzzle(P) {
     st.busy = false; st.tries = 0; st.hintStage = 0; st.hintHl = null;
     const myStep = st.step;
     const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
-    if (P.solution) { st.best = P.solution[st.step * 2]; st.bestP = Promise.resolve(); }
+    if (P.solution) {
+      st.best = P.solution[st.step * 2]; st.bestP = Promise.resolve();
+      // v72: puzzles from the database showed an empty eval bar (Stockfish looked dead): fill it in the background
+      if (st.step === 0 && !P.noEngine && !st.bar0) engineSearch(st.fen, { nodes: 150000, multipv: 1, newgame: true }, 1200, 20000).then(r => {
+        const L0 = r.lines[0]; if (!L0 || !alive() || st.bar0) return;
+        st.bar0 = whiteScore(P.fen, L0); if (st.step === 0 && !st.busy && !st.done) setBar(st.bar0, P.flip);
+      }, () => {});
+    }
     else if (st.step > 0 && onPv) { st.best = st.pv[st.played.length]; st.bestP = Promise.resolve(); }
     else {
       st.best = st.step === 0 ? (P.fallbackBest || null) : null; // the stored best move answers at once
       st.bestWp = null;
       st.bestP = (async () => {
         try {
-          const up = P.noEngine ? false : await within(eng.ready.then(() => true, () => false), QUICK.ready, false);
-          const r = up ? await quickAnalyse(st.fen, { nodes: 200000, multipv: st.step === 0 ? 2 : 1, newgame: st.step === 0 }, st.step === 0 ? QUICK.step0 : QUICK.reply) : { lines: [] };
+          const r = await engineSearch(st.fen, { nodes: 200000, multipv: st.step === 0 ? 2 : 1, newgame: st.step === 0 }, st.step === 0 ? QUICK.step0 : QUICK.reply, 15000);
           if (!alive() || st.step !== myStep) return;
           const L0 = r.lines[0];
           if (st.step === 0) st.lines0 = r.lines;
@@ -1604,7 +1659,11 @@ async function runPuzzle(P) {
     const onPv = st.pv && st.played.every((u, i) => st.pv[i] && st.pv[i].slice(0, 4) === u.slice(0, 4)) && st.pv[st.played.length];
     if (P.solution) rep = P.solution[st.step * 2 - 1];
     else if (onPv) rep = st.pv[st.played.length];
-    else { try { const r = await quickAnalyse(st.fen, { nodes: 120000, multipv: 1 }, QUICK.reply); rep = r.lines[0] && r.lines[0].pv[0]; } catch (err) {} }
+    else {
+      const t = setTimeout(() => { if (alive()) say(L('Соперник думает…', 'Your opponent is thinking…'), 'ok'); }, 600);
+      try { const r = await engineSearch(st.fen, { nodes: 120000, multipv: 1 }, QUICK.reply, 12000); rep = r.lines[0] && r.lines[0].pv[0]; } catch (err) {}
+      clearTimeout(t);
+    }
     if (!rep || !alive()) return false;
     await sleep(400);
     if (!alive()) return false;
@@ -1680,9 +1739,9 @@ async function runPuzzle(P) {
     if (!good) {
       const ch = new Chess(st.fen); ch.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || 'q' });
       if (ch.isCheckmate()) good = true;
-      else if (!P.noEngine && engUp && (P.solution || st.bestWp != null)) {
+      else if (!P.noEngine && (P.solution ? engUp : st.bestWp != null)) {
         st.busy = true; const ckT = setTimeout(() => { if (alive()) say(L('Проверяю ход…', 'Checking your move…')); }, 450);
-        try { const r = await quickAnalyse(ch.fen(), { nodes: 120000, multipv: 1 }, QUICK.check); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && wp >= st.bestWp - 4;
+        try { const r = await engineSearch(ch.fen(), { nodes: 120000, multipv: 1 }, QUICK.check, 10000); const wp = r.lines[0] ? 100 - wpOf(r.lines[0]) : 0; good = !P.solution && !!r.lines[0] && wp >= st.bestWp - 4;
           if (!good && r.lines[0] && r.lines[0].pv[0]) { const rs = C.uciToSan(ch.fen(), r.lines[0].pv[0]); if (rs) refute = rs; refPv = r.lines[0].pv.slice(0, 12); refMate = r.lines[0].mate; refS = whiteScore(ch.fen(), r.lines[0]); } } catch (err) {}
         clearTimeout(ckT); st.busy = false;
         if (!alive()) return;
@@ -1841,11 +1900,11 @@ async function runPuzzle(P) {
   async function finish() {
     st.done = true; buttons(false); stepbar();
     if ($('#hint')) $('#hint').parentElement.style.display = 'none'; // nothing left to hint: give the space to the explanation
-    if (!st.lines0 && !P.noEngine) { try { const r = await quickAnalyse(P.fen, { nodes: 200000, multipv: 2 }, QUICK.finish); if (r.lines.length) st.lines0 = r.lines; } catch (err) {} }
+    if (!st.lines0 && !P.noEngine) { try { const r = await engineSearch(P.fen, { nodes: 200000, multipv: 2 }, QUICK.finish, 4000); if (r.lines.length) st.lines0 = r.lines; } catch (err) {} }
     if (!alive()) return;
     const first = st.firstOk && !st.hint;
     const note = P.onDone(st.firstOk, first);
-    const lines = (st.lines0 && st.lines0.length ? st.lines0 : null) || (P.solution ? [{ cp: null, mate: P.mateIn || null, pv: P.solution }] : P.fallbackBest ? [{ cp: 0, mate: null, pv: [P.fallbackBest] }] : null);
+    const lines = (st.lines0 && st.lines0.length ? st.lines0 : null) || (P.solution ? [{ cp: null, mate: P.mateIn || null, pv: P.solution, fb: true }] : P.fallbackBest ? [{ cp: 0, mate: null, pv: pv0 || [P.fallbackBest], fb: true }] : null);
     const bestSan = (lines && lines[0] ? C.uciToSan(P.fen, lines[0].pv[0]) : '') || (st.played[0] ? C.uciToSan(P.fen, st.played[0]) : '');
     const why = st.lines0 && st.lines0.length ? C.whyBest(P.fen, st.lines0, P.whyCtx || {}) : [];
     const pi = lines && lines[0] ? C.puzzleInfo(P.fen, lines[0].pv, lines[0].mate, P.whyCtx && P.whyCtx.prevFen, P.prev) : null;
@@ -1854,7 +1913,7 @@ async function runPuzzle(P) {
     const phone = document.body.classList.contains('focus') && matchMedia('(max-width:700px)').matches;
     const hint2 = phone ? '' : `<p class="muted small">${L('Доска свободна: ходи сам за обе стороны, ◀ ▶ — шаг по линии, под доской — оценка Stockfish.', 'The board is free: move for both sides, ◀ ▶ step through the line, Stockfish evaluates live.')}</p>`;
     const moreHTML = `<details class="more"><summary>${L('Подробнее', 'More')}</summary>
-        ${lines && lines[0] && !P.noEngine ? detailHTML(lines[0]) : ''}
+        ${lines && lines[0] && !lines[0].fb && !P.noEngine ? detailHTML(lines[0]) : ''}
         ${why.length ? `<ul class="whyl">${why.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
         ${pi ? `<p class="muted small">${L('Тема', 'Theme')}: <b>${esc(C.motifName(pi.motif))}</b></p>` : ''}
         ${P.extraHtml ? P.extraHtml() : ''}
@@ -1872,7 +1931,7 @@ async function runPuzzle(P) {
       ${moreHTML}</div>`;
     rerender = null;
     $('#next').onclick = () => P.onNext();
-    if (lines && lines[0] && lines[0].pv && !P.noEngine) setBar(whiteScore(P.fen, lines[0]), P.flip);
+    if (lines && lines[0] && lines[0].pv && !lines[0].fb && !P.noEngine) setBar(whiteScore(P.fen, lines[0]), P.flip); // v72: no fake 0.0 when the engine had no answer
     // the board turns into a free analysis board: continue the game yourself, step the best line, live Stockfish
     const solved = !st.shown && st.played.length;
     const xline = solved ? st.played.slice() : (lines && lines[0] ? lines[0].pv.slice(0, 10) : st.played.slice());
@@ -2523,7 +2582,7 @@ function bookEvals(fen, book, isAlive) {
       if (isAlive && !isAlive()) return null; // the trainer was closed: stop, cache nothing
       const ch = new Chess(fen); ch.move({ from: b.u.slice(0, 2), to: b.u.slice(2, 4), promotion: b.u[4] || undefined });
       if (ch.isGameOver()) { out[b.u] = ch.isCheckmate() ? 10000 : 0; continue; }
-      const r = await eng.analyse(ch.fen(), { nodes: 70000, multipv: 1 });
+      const r = await eng.analyse(ch.fen(), { nodes: 70000, multipv: 1, ms: 1500 });
       if (r.failed) return null;
       const l = r.lines[0]; if (!l) continue;
       out[b.u] = l.mate != null ? (l.mate > 0 ? -10000 : 10000) : -l.cp; // the reply's score is from the opponent's side
@@ -3216,7 +3275,7 @@ function repRun(ck, queue, mode, all) {
     try {
       const eng = getEngine(); await eng.ready;
       for (let k = 0; k < plies && !ch.isGameOver(); k++) {
-        const r = await eng.analyse(ch.fen(), { nodes: 250000, multipv: 1 });
+        const r = await eng.analyse(ch.fen(), { nodes: 250000, multipv: 1, ms: 3000 });
         const l = r.lines && r.lines[0]; if (!l || !l.pv || !l.pv[0]) break;
         mkU(ch, l.pv[0]); add.push(l.pv[0]);
       }
