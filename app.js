@@ -76,7 +76,17 @@ function wasmBlob() {
   })();
   return wasmP;
 }
-window.rhWasm = wasmBlob; // the analysis board (explore.js) uses the same download instead of a second 7 MB copy
+window.rhWasm = wasmBlob;
+// ?dbg=1 in the address: a small log of what the engine does, on screen (for finding problems on a phone)
+const DBG = /[?&]dbg=1/.test(location.search);
+let dbgN = 0;
+function dbg(m) {
+  if (!DBG) return;
+  let el = document.getElementById('rhdbg');
+  if (!el) { el = document.createElement('pre'); el.id = 'rhdbg'; el.style.cssText = 'position:fixed;left:4px;top:4px;z-index:9999;max-width:60vw;max-height:40vh;overflow:auto;margin:0;padding:6px;font:11px/1.3 monospace;background:rgba(0,0,0,.8);color:#7f7;border-radius:6px;pointer-events:none;white-space:pre-wrap'; document.body.appendChild(el); }
+  el.textContent = (((performance.now() / 1000).toFixed(1) + 's ' + m) + '\n' + el.textContent).slice(0, 3000);
+}
+window.rhDbg = dbg; // the analysis board (explore.js) uses the same download instead of a second 7 MB copy
 // v72: every live engine, so they can be checked when the page comes back (see probeEngines)
 const ENGINES = new Set();
 class Engine {
@@ -84,6 +94,7 @@ class Engine {
     this.cb = null; this.lines = {};
     ENGINES.add(this);
     const hash = (opt && opt.hash) || 32;
+    this.id = ++dbgN; this.bulk = !!(opt && opt.hash); dbg('eng' + this.id + ' new' + (opt && opt.hash ? ' bulk' : ''));
     // one deadline for the whole start (download + compile): it used to start only after the download,
     // so a stalled download left "Checking the position…" on screen for good
     const ok = new Promise((res, rej) => { this._ok = res; this._rej = rej; }); ok.catch(() => {});
@@ -93,6 +104,7 @@ class Engine {
       // some in-app browsers block network requests made from inside workers.
       // One download serves every engine (they used to fetch the same 7 MB file each).
       const blob = await wasmBlob();
+      dbg('eng' + this.id + ' wasm ' + (blob ? 'blob' : 'none'));
       if (this.dead) throw new Error('engine-timeout');
       this.w = new Worker('engine/stockfish-18-lite-single.js' + (blob ? '#' + encodeURIComponent(blob) : ''));
       this.w.onmessage = e => this.on(String(e.data));
@@ -100,7 +112,7 @@ class Engine {
       this.send('uci'); this.send('setoption name Hash value ' + hash); this.send('isready');
       return ok;
     })();
-    this.ready.then(() => clearTimeout(this.boot), () => clearTimeout(this.boot));
+    this.ready.then(() => { clearTimeout(this.boot); dbg('eng' + this.id + ' ready'); }, e => { clearTimeout(this.boot); dbg('eng' + this.id + ' ready FAILED ' + (e && e.message)); });
     // searches wait for the engine to be up (a search sent before that went to a worker that did not exist yet)
     this.chain = this.ready.catch(() => {});
   }
@@ -115,6 +127,7 @@ class Engine {
   }
   // the worker crashed or a search never finished: answer the waiting search and start fresh next time
   fail() {
+    dbg('eng' + this.id + ' fail');
     clearTimeout(this.dog); clearTimeout(this.boot); clearTimeout(this._probe); this._probe = null;
     ENGINES.delete(this);
     const cb = this.cb; this.cb = null;
@@ -148,8 +161,8 @@ class Engine {
   analyse(fen, o) {
     const run = () => new Promise(res => {
       if (this.dead) return res({ lines: [], failed: true });
-      if (o && o.token && o.token !== cardToken) return res({ lines: [], stale: true }); // the screen that asked is gone
-      this.lines = {}; this.cb = res;
+      if (o && o.token && o.token !== cardToken) { dbg('eng' + this.id + ' stale'); return res({ lines: [], stale: true }); } // the screen that asked is gone
+      this.lines = {}; const t0 = performance.now(); this.cb = r => { if (!this.bulk) dbg('eng' + this.id + ' done ' + Math.round(performance.now() - t0) + 'ms lines=' + (r.lines ? r.lines.length : 0) + (r.failed ? ' FAILED' : '')); res(r); };
       this.dog = setTimeout(() => this.fail(), 30000);
       if (o && o.newgame) { this.send('ucinewgame'); }
       this.send('setoption name MultiPV value ' + ((o && o.multipv) || 1));
@@ -1603,9 +1616,11 @@ async function runPuzzle(P) {
   async function engineSearch(f, o, ms, waitMs) {
     if (P.noEngine) return { lines: [] };
     const up = await within(eng.ready.then(() => true, () => false), waitMs, false);
+    dbg('search up=' + up + ' alive=' + !!alive());
     if (!up || !alive()) return { lines: [], late: true };
     engUp = true;
     let r = await quickAnalyse(f, o, ms);
+    dbg('search got ' + r.lines.length + (r.late ? ' late' : '') + (r.stale ? ' stale' : '') + (r.failed ? ' failed' : ''));
     // the engine was replaced or busy with an older search: one more try
     if (alive() && !r.lines.length && (r.late || r.failed)) r = await quickAnalyse(f, o, ms);
     return r;
