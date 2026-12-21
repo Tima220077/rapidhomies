@@ -12,30 +12,47 @@
       best: 'лучший ход', close: 'Закрыть', depth: 'глубина', noEng: 'движок недоступен', loading: 'движок загружается…',
       better: 'Лучше, чем в начале', worse: 'Хуже, чем в начале', same: 'Примерно как в начале', was: 'было',
       won: 'Мат — ты выиграл', lost: 'Мат — ты проиграл', mate: 'Мат', draw: 'Ничья', hint: 'Двигай фигуры за обе стороны',
-      thinking: 'считаю…', board: 'Доска для анализа', promo: 'Превращение пешки' },
+      thinking: 'считаю…', board: 'Доска для анализа', promo: 'Превращение пешки', retry: 'перезапустить' },
     en: { first: 'Start', back: 'Back', fwd: 'Forward', last: 'End', flip: 'Flip board', arrow: 'Best-move arrow',
       best: 'best move', close: 'Close', depth: 'depth', noEng: 'engine unavailable', loading: 'loading engine…',
       better: 'Better than at the start', worse: 'Worse than at the start', same: 'About the same as at the start', was: 'was',
       won: 'Checkmate — you won', lost: 'Checkmate — you lost', mate: 'Checkmate', draw: 'Draw', hint: 'Move pieces for both sides',
-      thinking: 'thinking…', board: 'Analysis board', promo: 'Promotion' }
+      thinking: 'thinking…', board: 'Analysis board', promo: 'Promotion', retry: 'restart' }
   };
 
-  // ---------- engine (own worker; wasm fetched on the main thread once, shared as a blob URL) ----------
+  // ---------- engine (own worker; the 7 MB wasm is downloaded once and shared as a blob URL) ----------
+  // v72: the wasm comes from app.js when it is there (one download for every engine on the page), and a stalled
+  // download gives up after 20 s (it used to leave "loading engine…" on screen for good).
   let wasmP = null;
   function wasmURL() {
-    if (!wasmP) wasmP = fetch(Explorer.engineDir + 'stockfish-18-lite-single.wasm')
-      .then(r => r.ok ? r.arrayBuffer() : null)
-      .then(b => b ? URL.createObjectURL(new Blob([b], { type: 'application/wasm' })) : null)
-      .catch(() => null);
+    if (typeof window.rhWasm === 'function') return window.rhWasm();
+    if (!wasmP) wasmP = (async () => {
+      try {
+        const ac = new AbortController(); const tm = setTimeout(() => ac.abort(), 20000);
+        const r = await fetch(Explorer.engineDir + 'stockfish-18-lite-single.wasm', { signal: ac.signal }).finally(() => clearTimeout(tm));
+        if (r.ok) return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' }));
+      } catch (e) {}
+      wasmP = null; return null; // the worker then loads it itself; the next board tries the download again
+    })();
     return wasmP;
   }
   // One search at a time. States: boot -> idle <-> run -> stop -> idle. A new search while one runs:
   // send `stop`, wait for its `bestmove`, then start the newest wanted search (older wanted ones are dropped).
+  // v72: one engine for every board (it used to be a new worker, a new compile and a new "loading engine…"
+  // for every puzzle), a watchdog for a search that stops talking, and a check when the page comes back.
   class Eng {
-    constructor(onFail) { this.st = 'boot'; this.job = null; this.next = null; this.onFail = onFail; this.boot(); }
+    constructor() {
+      this.st = 'boot'; this.job = null; this.next = null; this.onFail = null; this.seen = Date.now();
+      this.tick = setInterval(() => {
+        if (this.dead) return clearInterval(this.tick);
+        if (document.hidden) { this.seen = Date.now(); return; } // a hidden page may be frozen: judge only while it is on screen
+        if (this.st === 'run' && Date.now() - this.seen > 12000) this.fail(); // Stockfish prints a line at least every few seconds
+      }, 2000);
+      this.boot();
+    }
     async boot() {
       try {
-        const u = await wasmURL();
+        const u = await Promise.race([wasmURL(), new Promise(r => setTimeout(() => r(null), 25000))]);
         if (this.dead) return;
         this.w = new Worker(Explorer.engineDir + 'stockfish-18-lite-single.js' + (u ? '#' + encodeURIComponent(u) : ''));
         this.w.onmessage = e => this.on(String(e.data));
@@ -47,7 +64,12 @@
     send(c) { try { this.w.postMessage(c); } catch (e) { this.fail(); } }
     on(l) {
       if (this.dead) return;
-      if (l === 'readyok' && this.st === 'boot') { clearTimeout(this.dog); this.st = 'idle'; this.pump(); return; }
+      this.seen = Date.now();
+      if (l === 'readyok') {
+        if (this.probeT) { clearTimeout(this.probeT); this.probeT = null; }
+        if (this.st === 'boot') { clearTimeout(this.dog); this.st = 'idle'; this.pump(); }
+        return;
+      }
       if (l.startsWith('bestmove')) {
         clearTimeout(this.dog);
         const j = this.job, natural = this.st === 'run';
@@ -56,6 +78,14 @@
         this.pump(); return;
       }
       if (this.st === 'run' && this.job && l.startsWith('info') && l.indexOf(' pv ') > 0) this.job.info(l);
+    }
+    // the page came back: a phone may have killed the worker meanwhile, without an error. `isready` is answered
+    // at once (even during a search); no answer = dead, start a new one.
+    probe() {
+      if (this.dead || this.st === 'boot' || this.probeT || !this.w) return;
+      this.seen = Date.now();
+      this.probeT = setTimeout(() => { this.probeT = null; this.fail(); }, 4000);
+      this.send('isready');
     }
     search(job) {
       if (this.dead) return;
@@ -66,13 +96,21 @@
     halt() { this.next = null; if (this.st === 'run') { this.st = 'stop'; this.send('stop'); this.dog = setTimeout(() => this.fail(), 6000); } }
     pump() {
       const j = this.next; if (!j || this.st !== 'idle') return;
-      this.next = null; this.job = j; this.st = 'run';
+      this.next = null; this.job = j; this.st = 'run'; this.seen = Date.now();
       this.send('position fen ' + j.fen); this.send('go depth ' + j.depth);
     }
     busy() { return this.st === 'run' && !!this.job && !this.job.bg; }
     fail() { if (this.dead) return; this.kill(); if (this.onFail) this.onFail(); }
-    kill() { this.dead = true; clearTimeout(this.dog); try { if (this.w) { this.w.postMessage('quit'); this.w.terminate(); } } catch (e) {} }
+    kill() { this.dead = true; clearTimeout(this.dog); clearTimeout(this.probeT); clearInterval(this.tick); if (shared === this) shared = null; try { if (this.w) { this.w.postMessage('quit'); this.w.terminate(); } } catch (e) {} }
   }
+  let shared = null;
+  function sharedEng(onFail) {
+    if (!shared || shared.dead) shared = new Eng();
+    shared.onFail = onFail;
+    return shared;
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && shared) shared.probe(); });
+  window.addEventListener('pageshow', e => { if (e.persisted && shared) shared.probe(); });
   function parseInfo(l) {
     const g = (re, d) => { const m = l.match(re); return m ? +m[1] : d; };
     return { mp: g(/ multipv (\d+)/, 1), d: g(/ depth (\d+)/, 0), cp: g(/ score cp (-?\d+)/, null), mate: g(/ score mate (-?\d+)/, null),
@@ -238,7 +276,8 @@
       flip: () => { flip = !flip; build(); paint(); setBar(); },
       arrow: () => { arrowOn = !arrowOn; $('[data-a=arrow]').setAttribute('aria-pressed', arrowOn); paint(); },
       best: () => { const L = cur.lines[1]; if (L && L.pv[0] && !cur.end) play(L.pv[0], 'slide'); },
-      close: () => { if (o.onClose) o.onClose(); }
+      close: () => { if (o.onClose) o.onClose(); },
+      retry: () => { fails = 0; startEng(); }
     };
 
     // ---------- engine ----------
@@ -299,7 +338,7 @@
       ST.textContent = s; ST.className = 'xp-status ' + cls;
       // engine panel
       $('.xp-eng').hidden = !!cur.end;
-      if (engState === 'dead') { DEP.textContent = t.noEng; LN.innerHTML = LN._h = ''; }
+      if (engState === 'dead') { DEP.innerHTML = `<button class="xp-retry" data-a="retry">${t.noEng} · ↻ ${t.retry}</button>`; LN.innerHTML = LN._h = ''; }
       else if (cur.end) { DEP.textContent = ''; LN.innerHTML = LN._h = ''; }
       else {
         const run = eng && eng.busy() && eng.job && eng.job.fen === cur.fen;
@@ -423,11 +462,22 @@
 
     // ---------- start ----------
     reset(o.fen, o); build(); paint(); update();
-    try {
-      eng = new Eng(() => { engState = 'dead'; if (alive) update(); });
-      const iv = setInterval(() => { if (!alive || !eng || eng.dead) return clearInterval(iv); if (eng.st !== 'boot') { engState = 'ok'; clearInterval(iv); update(); } }, 200);
-      analyse();
-    } catch (e) { engState = 'dead'; update(); }
+    // v72: a crashed engine is replaced (3 times in a row at most), instead of "engine unavailable" for good
+    let fails = 0;
+    function startEng() {
+      try {
+        engState = 'loading';
+        eng = sharedEng(() => {
+          if (!alive) return;
+          if (++fails <= 3) return startEng();
+          engState = 'dead'; update();
+        });
+        if (eng.st !== 'boot') engState = 'ok';
+        else { const iv = setInterval(() => { if (!alive || !eng || eng.dead) return clearInterval(iv); if (eng.st !== 'boot') { engState = 'ok'; fails = 0; clearInterval(iv); update(); } }, 200); }
+        update(); analyse();
+      } catch (e) { engState = 'dead'; update(); }
+    }
+    startEng();
 
     return {
       destroy() {
@@ -435,7 +485,7 @@
         document.removeEventListener('keydown', onKey);
         window.removeEventListener('pointerup', unhold); window.removeEventListener('pointercancel', unhold);
         if (drag && drag.ghost) drag.ghost.remove(); drag = null;
-        if (eng) eng.kill(); eng = null;
+        if (eng) { eng.onFail = null; eng.halt(); } eng = null; // the engine stays up for the next board
         el.innerHTML = '';
       },
       setPosition(fen, p) {
