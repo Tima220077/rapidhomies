@@ -1,5 +1,5 @@
 /* rapidhomies service worker: makes the site installable, opens fast offline-tolerant, shows reminders. */
-const CACHE = 'rh-v75';
+const CACHE = 'rh-v76';
 // The engine (7 MB) lives in its own cache that a new version of the site does not wipe:
 // it used to be downloaded again after every update, and puzzles waited for it.
 const ENGINE_CACHE = 'rhe-sf18';
