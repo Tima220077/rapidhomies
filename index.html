@@ -708,6 +708,8 @@ input{background:var(--card);border-color:var(--line)}
 details.moreall>summary{cursor:pointer}
 /* phone focus screens (board): the page is the board's frame, keep it white so the board edges stay clean */
 body.focus{--bg:var(--card)}
+/* one primary button per screen: the per-mistake buttons below the top card are secondary */
+.mk .btn.mkgo{background:var(--g2);color:var(--ink);box-shadow:none}.mk .btn.mkgo:hover{background:light-dark(#e8e8ec,#2a2a30);filter:none}
 .langbar button:not([aria-pressed=true]){background:var(--card);box-shadow:0 1px 2px light-dark(rgba(16,16,24,.08),rgba(0,0,0,.4))}
 @media (max-width:700px){body{font-size:16.5px}.card{border-radius:20px}}
 </style>
