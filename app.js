@@ -64,13 +64,29 @@ function save() {
 
 // ---------------- engine ----------------
 let wasmP = null;
+const WASM_BYTES = 7295411; // engine/stockfish-18-lite-single.wasm (the loader checks the same number)
+// v76: the engine files live in their own cache (sw.js, 'rhe-sf18'). If the engine does not start from them,
+// they are deleted once, so the next start downloads them fresh.
+let dropped = false;
+async function dropEngineCache(why) {
+  if (dropped) return; dropped = true;
+  dbg('drop engine cache: ' + why);
+  try { if (window.caches) await caches.delete('rhe-sf18'); } catch (e) {}
+  wasmP = null;
+}
 function wasmBlob() {
   if (!wasmP) wasmP = (async () => {
     try {
       // a stalled mobile download must not hold the engine forever: give up after 20 s, the worker then loads it itself
       const ac = new AbortController(); const t = setTimeout(() => ac.abort(), 20000);
       const r = await fetch('engine/stockfish-18-lite-single.wasm', { signal: ac.signal }).finally(() => clearTimeout(t));
-      if (r.ok) return URL.createObjectURL(new Blob([await r.arrayBuffer()], { type: 'application/wasm' }));
+      if (r.ok) {
+        const buf = await r.arrayBuffer();
+        dbg('wasm ' + buf.byteLength + ' bytes');
+        // v76: a broken copy in the browser's cache (cut-off download) kept the engine from ever starting: throw it away
+        if (buf.byteLength !== WASM_BYTES) { await dropEngineCache('wasm size ' + buf.byteLength); throw new Error('bad-wasm'); }
+        return URL.createObjectURL(new Blob([buf], { type: 'application/wasm' }));
+      }
     } catch (e) { /* fall back to the worker loading it itself */ }
     wasmP = null; return null;
   })();
@@ -107,8 +123,9 @@ class Engine {
       dbg('eng' + this.id + ' wasm ' + (blob ? 'blob' : 'none'));
       if (this.dead) throw new Error('engine-timeout');
       this.w = new Worker('engine/stockfish-18-lite-single.js' + (blob ? '#' + encodeURIComponent(blob) : ''));
-      this.w.onmessage = e => this.on(String(e.data));
-      this.w.onerror = () => this.fail();
+      let first = true;
+      this.w.onmessage = e => { if (first) { first = false; dbg('eng' + this.id + ' first: ' + String(e.data).slice(0, 40)); } this.on(String(e.data)); };
+      this.w.onerror = e => { dbg('eng' + this.id + ' worker error ' + (e && e.message)); this.fail(); };
       this.send('uci'); this.send('setoption name Hash value ' + hash); this.send('isready');
       return ok;
     })();
@@ -134,7 +151,7 @@ class Engine {
     try { if (this.w) this.w.terminate(); } catch (e) {}
     if (engine === this) engine = null;
     this.dead = true;
-    if (this._ok && this._rej) { this._ok = null; this._rej(new Error('engine-crash')); }
+    if (this._ok && this._rej) { this._ok = null; this._rej(new Error('engine-crash')); dropEngineCache('engine did not start'); }
     if (cb) cb({ lines: [], failed: true });
   }
   on(l) {
