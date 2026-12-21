@@ -14,7 +14,7 @@
 <meta property="og:type" content="website"><meta property="og:site_name" content="rapidhomies"><meta property="og:title" content="rapidhomies — шахматный тренер"><meta property="og:description" content="Шахматный тренер на твоих ошибках: задачи и уроки из твоих партий."><meta property="og:url" content="https://rapidhomies.vercel.app/"><meta property="og:image" content="https://rapidhomies.vercel.app/icons/og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"><meta name="twitter:image" content="https://rapidhomies.vercel.app/icons/og.png">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="pieces.css">
-<link rel="stylesheet" href="explore.css?v=72"><link rel="stylesheet" href="account.css?v=72">
+<link rel="stylesheet" href="explore.css?v=73"><link rel="stylesheet" href="account.css?v=73">
 <style>
 /* VOICE: a kind, patient coach for casual players; short sentences, no jargon.
    IDEA: a pocket training book: one page per day, your own positions inside.
@@ -669,16 +669,56 @@ a,.link,.rh-link{color:var(--ink)}
  html:has(body.focus){overflow:hidden;height:100%}
  body.focus{box-sizing:border-box;height:100%;overflow-y:auto;overscroll-behavior:none;scrollbar-width:none}body.focus::-webkit-scrollbar{display:none}
 }
+/* v73: design pass after "Refactoring UI" (Wathan & Schoger).
+   1) Fewer borders: cards are white on a light grey page and separated by a soft shadow, not by lines.
+   2) Emphasize by de-emphasizing: rows inside a card are tinted, only the current one stands out.
+   3) One type scale, bigger body text (easier to read on a phone), tighter heading leading.
+   4) Depth: the main button is slightly raised; pressed = flat. Greys are cool, not muddy. */
+:root{--bg:light-dark(#f4f4f6,#0b0b0c);--card:light-dark(#ffffff,#161619);--g2:light-dark(#f1f1f4,#222227);--line:light-dark(#e4e4e9,#2c2c31);
+ --muted:light-dark(#62626b,#a1a1aa);
+ --sh:0 1px 2px light-dark(rgba(16,16,24,.06),rgba(0,0,0,.4)),0 6px 20px light-dark(rgba(16,16,24,.06),rgba(0,0,0,.35));
+ --sh2:0 1px 2px light-dark(rgba(16,16,24,.12),rgba(0,0,0,.5)),0 4px 10px light-dark(rgba(16,16,24,.10),rgba(0,0,0,.4))}
+body{font-size:17px;line-height:1.5}
+h1,h2{line-height:1.1}
+.pgh{font-size:30px;font-weight:800}
+.card{border-radius:22px;box-shadow:var(--sh);border:0}
+.kicker{font-size:12px;letter-spacing:.08em}
+.btn{border-radius:14px}
+.btn:not(.ghost):not(:disabled){box-shadow:var(--sh2)}
+.btn:not(.ghost):not(:disabled):hover{filter:brightness(1.15)}
+.btn:active{box-shadow:none}
+.btn.ghost{box-shadow:none}.btn.ghost:hover{background:light-dark(#e8e8ec,#2a2a30)}
+input{background:var(--card);border-color:var(--line)}
+/* rows of the day's plan: tinted, no outline; the current one on a soft yellow, done ones faded */
+.tdp li,.pst{box-shadow:none;background:var(--g2)}
+.tdp li.cur,.pst.cur{box-shadow:none;background:var(--y2)}
+.tdp .pn,.pst .pn{box-shadow:none;background:var(--card);color:var(--muted)}
+.tdp li.cur .pn,.pst.cur .pn{background:var(--ink);color:var(--on-g)}
+.tdp .pt b,.pst .pt b{font-size:1.02rem}
+.wkdots span{box-shadow:none;background:var(--g2)}
+.wkdots li.now span{background:var(--card);box-shadow:0 0 0 2.5px var(--ink)}
+/* lesson / puzzle side panel: the message is a quiet panel, the status colour is the left edge only */
+.msg{box-shadow:var(--sh);border-radius:16px}
+.lesson .msg{font-size:17px;line-height:1.45}
+/* menu: the page is grey, the menu stays white; the active item gets a tint and a bar */
+@media (min-width:901px){.sidenav{border-right:0;box-shadow:1px 0 0 var(--line)}.snav.on{background:var(--g2);box-shadow:inset 3px 0 0 var(--ink)}}
+@media (max-width:900px){.sidenav{border-top:0;box-shadow:0 -1px 0 var(--line),0 -6px 20px light-dark(rgba(16,16,24,.05),rgba(0,0,0,.3))}.snav.on{color:var(--ink)}}
+/* start page and loading screen sit on the grey page too */
+.vs th,.vs td{border-bottom-color:var(--line)}
+details.moreall>summary{cursor:pointer}
+/* phone focus screens (board): the page is the board's frame, keep it white so the board edges stay clean */
+body.focus{--bg:var(--card)}
+@media (max-width:700px){body{font-size:16.5px}.card{border-radius:20px}}
 </style>
 </head>
 <body>
 <nav class="langbar" aria-label="Language"><button data-l="ru" aria-pressed="false">RU</button><button data-l="en" aria-pressed="false">EN</button></nav>
 <main id="app"><section class="band"><h1>Шахматный тренер · Chess coach</h1><p>Загружаю… Loading…</p><noscript>Для работы нужен JavaScript. JavaScript is required.</noscript></section></main>
 <script src="chess.js"></script>
-<script src="core.js?v=72"></script>
-<script src="explore.js?v=72"></script>
-<script src="firebase-config.js?v=72"></script>
-<script src="account.js?v=72"></script>
-<script src="app.js?v=72"></script>
+<script src="core.js?v=73"></script>
+<script src="explore.js?v=73"></script>
+<script src="firebase-config.js?v=73"></script>
+<script src="account.js?v=73"></script>
+<script src="app.js?v=73"></script>
 </body>
 </html>

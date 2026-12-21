@@ -2182,7 +2182,7 @@ function dailyCard() {
   const steps = Math.ceil(pz.solution.length / 2);
   runPuzzle({
     key: pz.id, fen: pz.fen, flip, prev: pz.prev, solution: pz.solution, steps, total: D.items.length, idx: D.idx,
-    pills: `<span class="pill">${esc((THEME_NAME()[pz.theme] || pz.theme))}${pz.n ? L(` · ты упустил ${pz.n} раз`, ` · you missed it ${pz.n}×`) : ''}</span><span class="pill soft">${pz.rating || ''}</span>${pz.review ? `<span class="pill soft">${L('Повторение', 'Review')}</span>` : ''}`,
+    pills: `<span class="pill">${esc((THEME_NAME()[pz.theme] || pz.theme))}${pz.n ? L(` · ты упустил ${pz.n} ${C.plural(pz.n, 'раз', 'раза', 'раз')}`, ` · you missed it ${pz.n}×`) : ''}</span><span class="pill soft">${pz.rating || ''}</span>${pz.review ? `<span class="pill soft">${L('Повторение', 'Review')}</span>` : ''}`,
     sub: L(`Соперник сыграл <b>${esc(SN(pz.prevSan))}</b>.`, `Opponent played <b>${esc(pz.prevSan)}</b>.`),
     extraHtml: () => `<p class="muted small">${L('Задача из открытой базы lichess.org (CC0).', 'Puzzle from the open lichess.org database (CC0).')} <a href="https://lichess.org/training/${encodeURIComponent(pz.id)}" target="_blank" rel="noopener">lichess.org/training/${esc(pz.id)}</a></p>`,
     onDone: (ok, first) => { if (first) D.first++; answerPz(pz, first); return first ? '' : L('Эта задача вернётся завтра.', 'This puzzle comes back tomorrow.'); },
