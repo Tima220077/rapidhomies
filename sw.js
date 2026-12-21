@@ -1,8 +1,9 @@
 /* rapidhomies service worker: makes the site installable, opens fast offline-tolerant, shows reminders. */
-const CACHE = 'rh-v76';
+const CACHE = 'rh-v77';
 // The engine (7 MB) lives in its own cache that a new version of the site does not wipe:
 // it used to be downloaded again after every update, and puzzles waited for it.
-const ENGINE_CACHE = 'rhe-sf18';
+// v77: new name = every browser downloads the engine once more (a broken cached copy kept it from starting)
+const ENGINE_CACHE = 'rhe-sf18-v77';
 const SHELL = ['/', '/index.html', '/chess.js', '/pieces.css', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 // Reminders. The server sends data-only Web Push messages (through Firebase Cloud Messaging) and this
@@ -43,7 +44,7 @@ self.addEventListener('install', e => {
 });
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== CACHE && k.startsWith('rh-')) await caches.delete(k);
+    for (const k of await caches.keys()) if ((k !== CACHE && k.startsWith('rh-')) || (k !== ENGINE_CACHE && k.startsWith('rhe-'))) await caches.delete(k);
     await self.clients.claim();
   })());
 });
